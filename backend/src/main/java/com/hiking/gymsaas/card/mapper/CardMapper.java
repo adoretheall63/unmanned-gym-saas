@@ -24,6 +24,12 @@ public interface CardMapper extends BaseMapper<MemberCard> {
     @Select("SELECT status FROM merchant WHERE id = #{merchantId}")
     String merchantStatus(long merchantId);
 
+    @Select("SELECT * FROM member_card WHERE id = #{id} FOR UPDATE")
+    MemberCard lockCardById(long id);
+
+    @Select("SELECT * FROM member_card WHERE id = #{id} AND merchant_id = #{merchantId}")
+    MemberCard cardForMerchant(@Param("id") long id, @Param("merchantId") long merchantId);
+
     @Select("SELECT * FROM member_card WHERE id = #{id} AND user_id = #{userId} FOR UPDATE")
     MemberCard lockCard(@Param("id") long id, @Param("userId") long userId);
 

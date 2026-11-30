@@ -63,4 +63,28 @@ class CardRulesTest {
         card.setStatus("REFUNDED");
         assertEquals("CARD_NOT_REFUNDABLE", CardRules.refundReasonCode(card, false, false));
     }
+    @Test
+    void productCountRules() {
+        assertTrue(CardRules.validProduct("COUNT_CARD", 10));
+        assertFalse(CardRules.validProduct("COUNT_CARD", null));
+        assertFalse(CardRules.validProduct("COUNT_CARD", 0));
+        assertTrue(CardRules.validProduct("MONTH_CARD", null));
+        assertFalse(CardRules.validProduct("MONTH_CARD", 1));
+        assertFalse(CardRules.validProduct("TIME_FEE", null));
+    }
+
+    @Test
+    void compensationCannotExceedTotalCount() {
+        MemberCard card = new MemberCard();
+        card.setCardType("COUNT_CARD");
+        card.setTotalCount(10);
+        card.setRemainingCount(8);
+        assertTrue(CardRules.canCompensate(card, 2));
+        assertFalse(CardRules.canCompensate(card, 3));
+        assertFalse(CardRules.canCompensate(card, 0));
+        card.setCardType("MONTH_CARD");
+        card.setTotalCount(null);
+        card.setRemainingCount(null);
+        assertFalse(CardRules.canCompensate(card, 1));
+    }
 }

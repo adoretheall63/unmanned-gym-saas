@@ -87,4 +87,16 @@ public final class CardRules {
         node.put(key, json.valueToTree(value));
         return node;
     }
+    public static boolean validProduct(String cardType, Integer totalCount) {
+        if ("COUNT_CARD".equals(cardType)) return totalCount != null && totalCount > 0;
+        if ("MONTH_CARD".equals(cardType)) return totalCount == null;
+        return false;
+    }
+
+    public static boolean canCompensate(MemberCard card, int countDelta) {
+        return "COUNT_CARD".equals(card.getCardType()) && card.getTotalCount() != null
+                && card.getRemainingCount() != null
+                && card.getRemainingCount() + countDelta <= card.getTotalCount()
+                && countDelta > 0;
+    }
 }

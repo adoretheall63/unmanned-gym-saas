@@ -7,4 +7,6 @@ public final class SettlementViews {
     private SettlementViews() { }
 
     public record SettlementPaymentResult(VisitViews.Settlement settlement, PaymentViews.Payment payment) { }
+
+    public record RefundResult(PaymentViews.Payment payment, long remainingRefundableCent) { }
 }

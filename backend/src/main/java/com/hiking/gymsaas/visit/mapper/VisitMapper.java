@@ -55,6 +55,19 @@ public interface VisitMapper extends BaseMapper<VisitSession> {
     @Select("SELECT COALESCE(SUM(CASE WHEN kind = 'RECEIPT' THEN amount_cent ELSE -amount_cent END),0) "
             + "FROM payment_record WHERE order_id = #{orderId} AND status = 'SUCCEEDED'")
     long basePaidForOrder(long orderId);
+    /** 9.10 调整前必须核实本商家、本次到店的复核待办。 */
+    @Select("SELECT id, merchant_id, store_id, user_id, visit_id, category, status, resolution, resolved_by "
+            + "FROM review_task WHERE id = #{taskId} AND merchant_id = #{merchantId}")
+    java.util.Map<String, Object> reviewTask(@Param("taskId") long taskId, @Param("merchantId") long merchantId);
+
+    @Update("UPDATE visit_session SET review_required = 0 WHERE id = #{visitId}")
+    int clearReview(long visitId);
+
+    @Update("UPDATE review_task SET status = 'RESOLVED', resolution = #{resolution}, resolved_by = #{adminId}, "
+            + "resolved_at = #{now} WHERE id = #{taskId} AND merchant_id = #{merchantId}")
+    int resolveReviewTask(@Param("taskId") long taskId, @Param("merchantId") long merchantId,
+                          @Param("adminId") long adminId, @Param("resolution") String resolution,
+                          @Param("now") LocalDateTime now);
     /** 8.4 确认入场后订单进入使用中（提前入场也按实际使用记录）。 */
     @Update("UPDATE booking_order SET status = 'IN_USE' WHERE id = #{id} AND status = 'RESERVED'")
     int markOrderInUse(long id);

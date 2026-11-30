@@ -38,4 +38,13 @@ public final class SettlementRules {
     public static String overtimePaymentNo(LocalDateTime nowUtc) {
         return OrderRules.paymentNo(nowUtc);
     }
+    /** 多付待退：已付超过本版应收的部分（Q066）。 */
+    public static long refundDue(long totalDueCent, long paidCent) {
+        return Math.max(0, paidCent - totalDueCent);
+    }
+
+    /** 单笔原流水可退上限 = min(原款未退金额, 当前多付待退)。 */
+    public static long refundable(long originalAmountCent, long refundedCent, long refundDueCent) {
+        return Math.max(0, Math.min(originalAmountCent - refundedCent, refundDueCent));
+    }
 }

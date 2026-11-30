@@ -38,4 +38,14 @@ class SettlementRulesTest {
         assertTrue(SettlementRules.overtimePaymentNo(LocalDateTime.of(2026, 11, 25, 10, 0, 3))
                 .matches("^P20261125100003[A-Z0-9]{8}$"));
     }
+    @Test
+    void refundDueAndSinglePaymentRefundable() {
+        assertEquals(0, SettlementRules.refundDue(300, 300));
+        assertEquals(200, SettlementRules.refundDue(300, 500));
+        // 可退上限取 min(原款未退, 当前多付待退)
+        assertEquals(200, SettlementRules.refundable(300, 0, 200));
+        assertEquals(100, SettlementRules.refundable(300, 200, 200));
+        assertEquals(0, SettlementRules.refundable(300, 300, 200));
+        assertEquals(0, SettlementRules.refundable(300, 0, 0));
+    }
 }

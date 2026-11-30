@@ -1,5 +1,6 @@
 package com.hiking.gymsaas.visit.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -7,6 +8,8 @@ import com.hiking.gymsaas.booking.mapper.BookingOrderMapper;
 import com.hiking.gymsaas.common.exception.BusinessException;
 import com.hiking.gymsaas.common.exception.ErrorCode;
 import com.hiking.gymsaas.common.idempotency.IdempotencyService;
+import com.hiking.gymsaas.common.page.PageQuery;
+import com.hiking.gymsaas.common.page.PageResult;
 import com.hiking.gymsaas.common.security.CurrentIdentity;
 import com.hiking.gymsaas.common.util.Ids;
 import com.hiking.gymsaas.payment.mapper.PaymentMapper;
@@ -15,6 +18,7 @@ import com.hiking.gymsaas.payment.model.vo.PaymentViews;
 import com.hiking.gymsaas.visit.mapper.SettlementRevisionMapper;
 import com.hiking.gymsaas.visit.mapper.VisitMapper;
 import com.hiking.gymsaas.visit.mapper.VisitSettlementMapper;
+import com.hiking.gymsaas.visit.model.dto.SettlementRequests;
 import com.hiking.gymsaas.visit.model.entity.SettlementRevision;
 import com.hiking.gymsaas.visit.model.entity.VisitSession;
 import com.hiking.gymsaas.visit.model.entity.VisitSettlement;
@@ -147,6 +151,164 @@ public class SettlementServiceImpl implements SettlementService {
                 });
     }
 
+    // ---------- 9.8/9.9 修订历史 ----------
+
+    @Override
+    public PageResult<VisitViews.Revision> revisionsMine(String visitId, PageQuery query) {
+        long userId = CurrentIdentity.customer().id();
+        var visit = visits.visit(Ids.parse(visitId));
+        if (visit == null || !visit.getUserId().equals(userId)) throw new BusinessException(ErrorCode.NOT_FOUND);
+        return revisionPage(visit.getId(), query);
+    }
+
+    @Override
+    public PageResult<VisitViews.Revision> revisionsAdmin(String visitId, PageQuery query) {
+        long merchantId = CurrentIdentity.merchantId();
+        var visit = visits.visit(Ids.parse(visitId));
+        if (visit == null || !visit.getMerchantId().equals(merchantId)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        return revisionPage(visit.getId(), query);
+    }
+
+    private PageResult<VisitViews.Revision> revisionPage(long visitId, PageQuery query) {
+        var settlement = visits.settlement(visitId);
+        if (settlement == null) throw new BusinessException(ErrorCode.NOT_FOUND);
+        var filter = new LambdaQueryWrapper<SettlementRevision>()
+                .eq(SettlementRevision::getSettlementId, settlement.getId())
+                .orderByDesc(SettlementRevision::getVersion);
+        var page = revisions.selectPage(query.toPage(), filter);
+        return new PageResult<>(page.getCurrent(), page.getSize(), page.getTotal(),
+                page.getRecords().stream().map(record -> new VisitViews.Revision(record.getId().toString(),
+                        record.getSettlementId().toString(), record.getVersion(), record.getTotalDueCent(),
+                        record.getReason(),
+                        record.getAdminId() == null ? null : record.getAdminId().toString(),
+                        at(record.getCreatedAt()))).toList());
+    }
+
+    // ---------- 9.10 人工调整 ----------
+
+    @Override
+    public VisitViews.Settlement adjust(String visitId, SettlementRequests.Adjustment input) {
+        long merchantId = CurrentIdentity.merchantId();
+        long adminId = CurrentIdentity.admin().id();
+        long id = Ids.parse(visitId);
+        var visit = visits.lockVisit(id);
+        if (visit == null || !visit.getMerchantId().equals(merchantId)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        var settlement = visits.lockSettlement(id);
+        if (settlement == null) throw new BusinessException(ErrorCode.NOT_FOUND);
+        if (!settlement.getVersion().equals(input.expectedVersion())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        long taskId = Ids.parse(input.reviewTaskId());
+        var task = visits.reviewTask(taskId, merchantId);
+        if (task == null || !"RESOLVED".equals(String.valueOf(task.get("status")))) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        Object taskVisitId = task.get("visit_id");
+        if (!(taskVisitId instanceof Number number) || number.longValue() != id) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        LocalDateTime now = visits.lockedNow();
+        long overtime = settlement.getOvertimeAmountCent() == null ? 0 : settlement.getOvertimeAmountCent();
+        long paid = settlement.getPaidCent() == null ? 0 : settlement.getPaidCent();
+        long totalDue = overtime + input.adjustmentCent();
+        if (totalDue < 0) throw new BusinessException(ErrorCode.VALIDATION_ERROR);
+        long remaining = VisitRules.remaining(totalDue, paid);
+        long newVersion = SettlementRules.nextVersion(settlement.getVersion());
+        settlement.setAdjustmentCent(input.adjustmentCent());
+        settlement.setVersion(newVersion);
+        settlement.setStatus(remaining > 0 ? "PAYMENT_DUE" : "SETTLED");
+        settlement.setCalculationSnapshot(merge(settlement, java.util.Map.of(
+                "settlementVersion", newVersion, "adjustmentCent", input.adjustmentCent(),
+                "totalDueCent", totalDue, "reviewTaskId", taskId, "reason", input.reason(),
+                "calculation", "ADJUSTED")));
+        settlements.updateById(settlement);
+        visits.clearReview(id);
+        visits.resolveReviewTask(taskId, merchantId, adminId, input.reason(), now);
+        insertRevision(visit, settlement, newVersion, totalDue, "人工调整：" + input.reason(), adminId);
+        return view(visits.visit(id), settlements.selectById(settlement.getId()), now);
+    }
+
+    // ---------- 9.11 退还多付超时款 ----------
+
+    @Override
+    public SettlementViews.RefundResult refund(String visitId, SettlementRequests.Refund input) {
+        long merchantId = CurrentIdentity.merchantId();
+        long adminId = CurrentIdentity.admin().id();
+        long id = Ids.parse(visitId);
+        var visit = visits.lockVisit(id);
+        if (visit == null || !visit.getMerchantId().equals(merchantId)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        var settlement = visits.lockSettlement(id);
+        if (settlement == null) throw new BusinessException(ErrorCode.NOT_FOUND);
+        if (!settlement.getVersion().equals(input.expectedVersion())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        var original = payments.selectById(Ids.parse(input.originalPaymentId()));
+        if (original == null || !"RECEIPT".equals(original.getKind())
+                || !merchantIdEquals(original.getMerchantId(), merchantId)
+                || original.getVisitId() == null || original.getVisitId() != id
+                || !"SUCCEEDED".equals(original.getStatus())) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        long overtime = settlement.getOvertimeAmountCent() == null ? 0 : settlement.getOvertimeAmountCent();
+        long adjustment = settlement.getAdjustmentCent() == null ? 0 : settlement.getAdjustmentCent();
+        long paid = settlement.getPaidCent() == null ? 0 : settlement.getPaidCent();
+        long totalDue = overtime + adjustment;
+        long refundDue = SettlementRules.refundDue(totalDue, paid);
+        long alreadyRefunded = payments.refundedForOriginal(original.getId());
+        long refundable = SettlementRules.refundable(original.getAmountCent(), alreadyRefunded, refundDue);
+        if (input.amountCent() > refundable) throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        LocalDateTime now = visits.lockedNow();
+        long newVersion = SettlementRules.nextVersion(settlement.getVersion());
+        String businessKey = "OT_REFUND:" + id + ":" + newVersion;
+        payments.insertRefund(merchantId, original.getUserId(), SettlementRules.overtimePaymentNo(now), id,
+                original.getId(), businessKey, input.amountCent(), now);
+        var refundPayment = payments.byBusinessKey(merchantId, businessKey);
+        long newPaid = paid - input.amountCent();
+        long remaining = VisitRules.remaining(totalDue, newPaid);
+        long newRefundDue = SettlementRules.refundDue(totalDue, newPaid);
+        settlement.setPaidCent(newPaid);
+        settlement.setVersion(newVersion);
+        settlement.setStatus(remaining > 0 ? "PAYMENT_DUE" : "SETTLED");
+        settlement.setCalculationSnapshot(merge(settlement, java.util.Map.of(
+                "settlementVersion", newVersion, "refundPaymentId", refundPayment.getId(),
+                "refundCent", input.amountCent(), "originalPaymentId", original.getId(),
+                "remainingRefundableCent", newRefundDue, "reason", input.reason(),
+                "calculation", "REFUNDED")));
+        settlements.updateById(settlement);
+        insertRevision(visit, settlement, newVersion, totalDue, "退还多付：" + input.reason(), adminId);
+        return new SettlementViews.RefundResult(paymentView(refundPayment), newRefundDue);
+    }
+
+    private void insertRevision(VisitSession visit, VisitSettlement settlement, long version, long totalDue,
+                                String reason, Long adminId) {
+        var revision = new SettlementRevision();
+        revision.setMerchantId(visit.getMerchantId());
+        revision.setStoreId(visit.getStoreId());
+        revision.setUserId(visit.getUserId());
+        revision.setSettlementId(settlement.getId());
+        revision.setVersion(version);
+        revision.setTotalDueCent(totalDue);
+        revision.setCalculationSnapshot(settlement.getCalculationSnapshot());
+        revision.setReason(reason);
+        revision.setAdminId(adminId);
+        revisions.insert(revision);
+    }
+
+    private JsonNode merge(VisitSettlement settlement, java.util.Map<String, Object> additions) {
+        JsonNode current = settlement.getCalculationSnapshot();
+        ObjectNode node = current != null && current.isObject()
+                ? ((ObjectNode) current).deepCopy() : json.createObjectNode();
+        additions.forEach((key, value) -> node.set(key, json.valueToTree(value)));
+        return node;
+    }
+
+    private boolean merchantIdEquals(Long left, long right) { return left != null && left == right; }
     // ---------- 视图/内部 ----------
 
     private JsonNode mergeSnapshot(VisitSettlement settlement, long version, long paymentId, long paid,
@@ -189,7 +351,7 @@ public class SettlementServiceImpl implements SettlementService {
         long basePaid = visit.getLastOrderId() == null ? 0 : visits.basePaidForOrder(visit.getLastOrderId());
         return new VisitViews.Settlement(settlement.getId().toString(), visit.getId().toString(), version,
                 status, estimate, at(visit.getEntryAt()), at(visit.getExitAt()), at(visit.getAuthorizedEndAt()),
-                minutes, price, cap, amount, adjustment, totalDue, paid, remaining, 0, basePaid,
+                minutes, price, cap, amount, adjustment, totalDue, paid, remaining, SettlementRules.refundDue(totalDue, paid), basePaid,
                 Boolean.TRUE.equals(visit.getReviewRequired()));
     }
 

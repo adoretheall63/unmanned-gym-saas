@@ -25,4 +25,7 @@ public final class VisitViews {
     public record FinishResult(Visit visit, Settlement settlement) { }
 
     public record CurrentVisit(Visit visit) { }
+
+    public record Revision(String id, String settlementId, long version, long totalDueCent,
+                             String reason, String adminId, OffsetDateTime createdAt) { }
 }

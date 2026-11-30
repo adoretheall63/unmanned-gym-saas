@@ -394,6 +394,49 @@ public class VisitServiceImpl implements VisitService {
         return snapshot;
     }
 
+    // ---------- 14.4/14.5 人工复核复用 ----------
+
+    @Override
+    public long manualEntry(long userId, long orderId, LocalDateTime entryAt, LocalDateTime exitAtOrNull) {
+        var order = orders.selectById(orderId);
+        if (order == null || !order.getUserId().equals(userId)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        LocalDateTime now = visits.lockedNow();
+        if (entryAt == null || entryAt.isAfter(now)
+                || !DeviceRules.openWindow(entryAt, order.getStartAt(), order.getEndAt())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        if (visits.lockActiveVisit(userId, order.getStoreId()) != null) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        var visit = createVisit(order, "MERCHANT_REVIEW", entryAt);
+        visits.markOrderInUse(orderId);
+        if (exitAtOrNull != null) {
+            if (!exitAtOrNull.isAfter(entryAt) || exitAtOrNull.isAfter(now)) {
+                throw new BusinessException(ErrorCode.STATE_CONFLICT);
+            }
+            finishCore(visit, exitAtOrNull, "MERCHANT_REVIEW", false);
+        }
+        return visit.getId();
+    }
+
+    @Override
+    public long confirmDeparture(long visitId, long merchantId, LocalDateTime exitAt) {
+        var visit = visits.lockVisit(visitId);
+        if (visit == null || !visit.getMerchantId().equals(merchantId)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        LocalDateTime now = visits.lockedNow();
+        if (!"IN_STORE".equals(visit.getStatus())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        if (exitAt == null || !exitAt.isAfter(visit.getEntryAt()) || exitAt.isAfter(now)) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        var result = finishCore(visit, exitAt, "MERCHANT_REVIEW", false);
+        return result.settlement().version();
+    }
     // ---------- 视图 ----------
 
     private VisitViews.Visit view(VisitSession visit) {

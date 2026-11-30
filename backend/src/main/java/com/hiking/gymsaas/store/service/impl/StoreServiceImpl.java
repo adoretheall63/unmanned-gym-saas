@@ -114,13 +114,16 @@ public class StoreServiceImpl implements StoreService {
     @PreAuthorize("hasRole('ADMIN')")
     public IdempotencyService.Outcome<StoreViews.AdminStoreEntry> updateProfile(String storeId, JsonNode body,
             String key, String ifMatch) {
+        if (ifMatch == null || ifMatch.isBlank()) {
+            throw new BusinessException(ErrorCode.PRECONDITION_REQUIRED);
+        }
         long id = Ids.parse(storeId);
         long merchantId = CurrentIdentity.merchantId();
         String reason = requireReason(body);
         List<String> present = presentFields(body);
         if (present.isEmpty()) throw new BusinessException(ErrorCode.VALIDATION_ERROR);
         return idempotency.execute("updateStoreProfile", "PATCH", "/api/v1/admin/stores/" + id, key,
-                body.toString(), StoreViews.AdminStoreEntry.class, () -> {
+                Map.of("body", body, "ifMatch", ifMatch), StoreViews.AdminStoreEntry.class, () -> {
                     var store = mapper.lock(id);
                     if (store == null) throw new BusinessException(ErrorCode.NOT_FOUND);
                     // 锁内用当前字段重算 ETag 再比对

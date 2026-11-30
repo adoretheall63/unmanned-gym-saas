@@ -47,6 +47,9 @@ public class StoreSlot {
     @TableField(value = "status")
     private String status;
 
+    @TableField(value = "closed_by_rule")
+    private Boolean closedByRule;
+
     // 由数据库UTC会话生成，避免应用时间覆盖事实创建/更新时间。
     @TableField(value = "created_at", insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
     private LocalDateTime createdAt;

@@ -28,7 +28,7 @@ public class SlotGenerationService {
 
     public int generate(Store store, LocalDateTime nowUtc) {
         int capacity = store.getCapacity() == null ? 0 : store.getCapacity();
-        int price = store.getSlotPriceCent() == null ? 0 : store.getSlotPriceCent().intValue();
+        long price = store.getSlotPriceCent() == null ? 0 : store.getSlotPriceCent();
         boolean is24h = Boolean.TRUE.equals(store.getIs24h());
         boolean endsNextDay = Boolean.TRUE.equals(store.getEndsNextDay());
         int inserted = 0;

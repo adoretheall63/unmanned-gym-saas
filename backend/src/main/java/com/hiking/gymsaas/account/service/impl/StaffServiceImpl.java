@@ -35,13 +35,18 @@ import org.springframework.stereotype.Service;
 @Service
 @Profile("!bootstrap")
 public class StaffServiceImpl implements StaffService {
+    private final javax.crypto.SecretKey fingerprintKey;
     private final StaffMapper mapper;
     private final PasswordEncoder passwordEncoder;
     private final IdempotencyService idempotency;
     private final AuditService audit;
 
     public StaffServiceImpl(StaffMapper mapper, PasswordEncoder passwordEncoder,
-                            IdempotencyService idempotency, AuditService audit) {
+                            IdempotencyService idempotency, AuditService audit,
+                            @org.springframework.beans.factory.annotation.Value("${app.security.jwt-secret}")
+                            String encodedKey) {
+        this.fingerprintKey = new javax.crypto.spec.SecretKeySpec(
+                java.util.Base64.getDecoder().decode(encodedKey), "HmacSHA256");
         this.mapper = mapper;
         this.passwordEncoder = passwordEncoder;
         this.idempotency = idempotency;
@@ -74,7 +79,7 @@ public class StaffServiceImpl implements StaffService {
         PasswordRules.validate(input.initialPassword(), input.username());
         long merchantId = CurrentIdentity.merchantId();
         return idempotency.execute("createStaff", "POST", "/api/v1/admin/staff", key,
-                StaffRules.createFingerprint(input), Entry.class, () -> {
+                StaffRules.createFingerprint(input, fingerprintKey), Entry.class, () -> {
             var staff = new AdminUser();
             staff.setMerchantId(merchantId);
             staff.setUsername(input.username());
@@ -168,7 +173,7 @@ public class StaffServiceImpl implements StaffService {
         long merchantId = CurrentIdentity.merchantId();
         return idempotency.execute("resetStaffPassword", "POST",
                 "/api/v1/admin/staff/" + id + "/password-reset", key,
-                StaffRules.resetFingerprint(input), AuthViews.Accepted.class, () -> {
+                StaffRules.resetFingerprint(input, fingerprintKey), AuthViews.Accepted.class, () -> {
                     var staff = mapper.lockStaff(id);
                     if (staff == null) throw new BusinessException(ErrorCode.NOT_FOUND);
                     if (mapper.resetPassword(id, passwordEncoder.encode(input.newPassword())) != 1) {

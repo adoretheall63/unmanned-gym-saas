@@ -47,7 +47,11 @@ class StaffRulesTest {
     void createFingerprintCoversCredentialAndNeverStoresPlaintext() {
         var input = new com.hiking.gymsaas.account.model.dto.StaffRequests.Create("operator01",
                 "operator123456", "OPERATOR", List.of("ORDER_READ"), "创建员工");
-        java.util.Map<String, Object> fingerprint = StaffRules.createFingerprint(input);
+        var key = new javax.crypto.spec.SecretKeySpec(new byte[32], "HmacSHA256");
+        var otherBytes = new byte[32];
+        otherBytes[0] = 1;
+        var otherKey = new javax.crypto.spec.SecretKeySpec(otherBytes, "HmacSHA256");
+        java.util.Map<String, Object> fingerprint = StaffRules.createFingerprint(input, key);
         assertEquals("operator01", fingerprint.get("username"));
         assertEquals("OPERATOR", fingerprint.get("role"));
         assertNotNull(fingerprint.get("passwordDigest"));
@@ -57,10 +61,11 @@ class StaffRulesTest {
         assertFalse(rendered.contains("operator123456"));
         assertFalse(rendered.contains("$2a$"));
         // 同键同请求指纹稳定；换密码则指纹变化（避免同键重放旧结果掩盖凭据变更）
-        assertEquals(fingerprint, StaffRules.createFingerprint(input));
+        assertEquals(fingerprint, StaffRules.createFingerprint(input, key));
+        assertNotEquals(fingerprint, StaffRules.createFingerprint(input, otherKey));
         var changed = new com.hiking.gymsaas.account.model.dto.StaffRequests.Create("operator01",
                 "operator654321", "OPERATOR", List.of("ORDER_READ"), "创建员工");
-        assertNotEquals(fingerprint, StaffRules.createFingerprint(changed));
+        assertNotEquals(fingerprint, StaffRules.createFingerprint(changed, key));
     }
 
     @Test

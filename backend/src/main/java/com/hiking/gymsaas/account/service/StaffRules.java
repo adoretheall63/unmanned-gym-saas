@@ -3,7 +3,6 @@ package com.hiking.gymsaas.account.service;
 import com.hiking.gymsaas.account.model.dto.StaffRequests;
 import com.hiking.gymsaas.common.exception.BusinessException;
 import com.hiking.gymsaas.common.exception.ErrorCode;
-import com.hiking.gymsaas.common.util.Hashes;
 import com.hiking.gymsaas.common.web.ConfigurationEtags;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -12,6 +11,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.util.HexFormat;
+import javax.crypto.Mac;
+import javax.crypto.SecretKey;
 
 /**
  * 员工规则（可单测的纯函数）：
@@ -69,23 +73,30 @@ public final class StaffRules {
     // ---------- 幂等指纹：覆盖完整业务语义（含凭据变更与 If-Match），且不含任何明文凭据 ----------
 
     /** 凭据摘要只用于幂等指纹，不进入响应快照或审计详情。 */
-    public static String passwordDigest(String password) {
-        return Hashes.sha256(password);
+    private static String passwordDigest(String password, SecretKey key) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(key);
+            return HexFormat.of().formatHex(mac.doFinal(
+                    ("gym-saas:staff-idempotency:v1\0" + password).getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("Staff idempotency MAC unavailable", ex);
+        }
     }
 
-    public static Map<String, Object> createFingerprint(StaffRequests.Create input) {
+    public static Map<String, Object> createFingerprint(StaffRequests.Create input, SecretKey key) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("username", input.username());
         body.put("role", input.role());
         body.put("permissions", new TreeSet<>(input.permissions()));
-        body.put("passwordDigest", passwordDigest(input.initialPassword()));
+        body.put("passwordDigest", passwordDigest(input.initialPassword(), key));
         body.put("reason", input.reason());
         return body;
     }
 
-    public static Map<String, Object> resetFingerprint(StaffRequests.ResetPassword input) {
+    public static Map<String, Object> resetFingerprint(StaffRequests.ResetPassword input, SecretKey key) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("passwordDigest", passwordDigest(input.newPassword()));
+        body.put("passwordDigest", passwordDigest(input.newPassword(), key));
         body.put("reason", input.reason());
         return body;
     }

@@ -38,10 +38,17 @@ public interface StoreSlotMapper extends BaseMapper<StoreSlot> {
                           @Param("capacity") int capacity, @Param("priceCent") long priceCent);
 
     /** 规则应用后不再落在新营业窗口内的未售时段：关闭而不是删除，保留历史。 */
-    @Update("UPDATE store_slot SET status = 'CLOSED' "
-            + "WHERE store_id = #{storeId} AND id = #{slotId} AND start_at > #{now} AND reserved_count = 0")
+    @Update("UPDATE store_slot SET status = 'CLOSED', closed_by_rule = TRUE "
+            + "WHERE store_id = #{storeId} AND id = #{slotId} AND start_at > #{now} "
+            + "AND reserved_count = 0 AND status = 'OPEN'")
     int closeUnsold(@Param("storeId") long storeId, @Param("slotId") long slotId,
                     @Param("now") LocalDateTime now);
+
+    @Update("UPDATE store_slot SET status = 'OPEN', closed_by_rule = FALSE "
+            + "WHERE store_id = #{storeId} AND id = #{slotId} AND start_at > #{now} "
+            + "AND reserved_count = 0 AND status = 'CLOSED' AND closed_by_rule = TRUE")
+    int reopenUnsold(@Param("storeId") long storeId, @Param("slotId") long slotId,
+                     @Param("now") LocalDateTime now);
 
     /** 时段生成：唯一键防重，重复静默忽略；只补完整小时段，已存在的人工覆盖（4.15）不被覆盖。 */
     @Insert("INSERT IGNORE INTO store_slot(merchant_id, store_id, start_at, end_at, capacity, reserved_count, "

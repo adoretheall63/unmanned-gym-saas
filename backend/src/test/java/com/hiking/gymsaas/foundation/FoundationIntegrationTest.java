@@ -104,8 +104,7 @@ class FoundationIntegrationTest {
         long store = insertStore(merchantA);
         jdbc.update("UPDATE store SET status='OPEN' WHERE id=?", store);
         String customer = customerLogin("CUSTOMER_A");
-        var cutoff = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).plusDays(7)
-                .minusDays(1).atTime(16, 0);
+        var cutoff = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).plusDays(6).atTime(16, 0);
         long order = 0;
         for (var start : List.of(cutoff.minusHours(3), cutoff)) {
             boolean inWindow = start.isBefore(cutoff);
@@ -141,6 +140,58 @@ class FoundationIntegrationTest {
             assertEquals("DISABLED", mapper.merchant(merchantA).status());
             assertNotNull(mapper.outstandingPayment(merchantA, user));
         });
+    }
+
+    @Test
+    void storeProfileReplayRequiresTheOriginalIfMatch() throws Exception {
+        String path = "/admin/stores/" + insertStore(merchantA);
+        String version = mvc.perform(get(path).header("Authorization", bearer(tokenA)))
+                .andExpect(status().isOk()).andReturn().getResponse().getHeader("ETag");
+        String body = "{\"name\":\"renamed\",\"reason\":\"test\"}";
+        for (int expected : new int[] {200, 200, 428, 409}) {
+            var request = patch(path).header("Authorization", bearer(tokenA))
+                    .header("Idempotency-Key", prefix + "-store-profile")
+                    .contentType("application/json").content(body);
+            if (expected != 428) request.header("If-Match", expected == 409 ? "\"different\"" : version);
+            mvc.perform(request).andExpect(status().is(expected));
+        }
+    }
+
+    @Test
+    void rulesRestoreOnlyAutomaticallyClosedSlotsAndKeepLongPrices() throws Exception {
+        long store = insertStore(merchantA);
+        String path = "/admin/stores/" + store;
+        var day = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).plusDays(2);
+        var automatic = day.atTime(1, 0);
+        var manual = day.atTime(2, 0);
+        for (var start : List.of(automatic, manual)) {
+            jdbc.update("INSERT INTO store_slot(merchant_id,store_id,start_at,end_at,capacity,price_cent,status)"
+                    + " VALUES(?,?,?,?,10,1000,?)", merchantA, store, start, start.plusHours(1),
+                    start.equals(automatic) ? "OPEN" : "CLOSED");
+        }
+        long price = 4_294_967_296L;
+        for (String open : List.of("11:00:00", "08:00:00")) {
+            var body = json.createObjectNode().put("openTime", open).put("closeTime", "22:00:00")
+                    .put("is24h", false).put("endsNextDay", false).put("capacity", 10)
+                    .put("slotPriceCent", price).put("overtimePriceCent", 100).put("overtimeCapCent", 3000)
+                    .put("reason", "test");
+            var preview = mvc.perform(post(path + "/rule-preview").header("Authorization", bearer(tokenA))
+                    .contentType("application/json").content(body.toString()))
+                    .andExpect(status().isOk()).andReturn().getResponse();
+            body.put("previewHash", json.readTree(preview.getContentAsString()).at("/data/previewHash").asText());
+            String version = mvc.perform(get(path).header("Authorization", bearer(tokenA)))
+                    .andExpect(status().isOk()).andReturn().getResponse().getHeader("ETag");
+            mvc.perform(put(path + "/rules").header("Authorization", bearer(tokenA))
+                    .header("If-Match", version).header("Idempotency-Key", prefix + "-" + open.substring(0, 2))
+                    .contentType("application/json").content(body.toString())).andExpect(status().isOk());
+            assertEquals(open.startsWith("11") ? "CLOSED" : "OPEN",
+                    jdbc.queryForObject("SELECT status FROM store_slot WHERE store_id=? AND start_at=?",
+                            String.class, store, automatic));
+            assertEquals("CLOSED", jdbc.queryForObject(
+                    "SELECT status FROM store_slot WHERE store_id=? AND start_at=?", String.class, store, manual));
+        }
+        assertEquals(price, jdbc.queryForObject("SELECT price_cent FROM store_slot WHERE store_id=? AND start_at=?",
+                Long.class, store, day.atTime(3, 0)));
     }
 
     @Test

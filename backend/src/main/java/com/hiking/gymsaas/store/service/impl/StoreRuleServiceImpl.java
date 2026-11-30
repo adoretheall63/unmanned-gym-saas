@@ -108,12 +108,13 @@ public class StoreRuleServiceImpl implements StoreRuleService {
                     // 只更新目标门店未售未来时段；已售时段与订单规则快照保持不变
                     slots.updateUnsoldRules(id, now, input.capacity(), input.slotPriceCent());
                     // 新规则下不再落在营业窗口内的未售时段：关闭而不是删除，保留历史
-                    int closed = 0;
                     for (var slot : slots.futureUnsold(id, now)) {
                         if (!StoreRulePlanner.covered(input.openTime(), input.closeTime(),
                                 Boolean.TRUE.equals(input.is24h()), Boolean.TRUE.equals(input.endsNextDay()),
                                 slot.getStartAt(), slot.getEndAt())) {
-                            closed += slots.closeUnsold(id, slot.getId(), now);
+                            slots.closeUnsold(id, slot.getId(), now);
+                        } else if (Boolean.TRUE.equals(slot.getClosedByRule())) {
+                            slots.reopenUnsold(id, slot.getId(), now);
                         }
                     }
                     var updated = stores.selectById(id);

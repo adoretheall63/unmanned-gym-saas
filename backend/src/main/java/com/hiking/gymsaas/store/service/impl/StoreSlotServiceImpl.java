@@ -91,7 +91,8 @@ public class StoreSlotServiceImpl implements StoreSlotService {
                             .eq(StoreSlot::getId, slotPrimaryKey)
                             .set(StoreSlot::getCapacity, input.capacity())
                             .set(StoreSlot::getPriceCent, input.priceCent())
-                            .set(StoreSlot::getStatus, input.status()));
+                            .set(StoreSlot::getStatus, input.status())
+                            .set(StoreSlot::getClosedByRule, false));
                     audit.append(merchantId, "STORE_SLOT_ADJUSTED", "STORE", id, input.reason(),
                             Map.of("summary", "调整未售时段", "slotId", slotPrimaryKey,
                                     "beforeCapacity", slot.getCapacity(), "afterCapacity", input.capacity(),

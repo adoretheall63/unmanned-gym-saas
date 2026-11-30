@@ -34,6 +34,7 @@ public class ApplicationSecurityConfiguration {
                         .requestMatchers("/dev/mock/**").hasAuthority("ADMIN_IDENTITY")
                         .requestMatchers("/dev/**").denyAll()
                         .requestMatchers(HttpMethod.GET, "/app/stores", "/app/stores/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/app/merchants/*/card-products", "/app/merchants/*/card-products/**").permitAll()
                         .requestMatchers("/admin/**").hasAuthority("ADMIN_IDENTITY")
                         .requestMatchers("/app/**").hasAuthority("CUSTOMER")
                         .anyRequest().denyAll())

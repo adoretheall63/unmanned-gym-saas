@@ -1,6 +1,9 @@
 package com.hiking.gymsaas.device.model.dto;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
@@ -15,4 +18,16 @@ public final class AccessRequests {
     public record DevScenario(
             @NotBlank @Pattern(regexp = "^(SUCCESS|FAILURE|EXECUTED_TIMEOUT|DUPLICATE_EVENT|DELAYED_EVENT|OFFLINE_RECOVERY)$")
             String scenario) { }
+    /** 16.3 注入 Mock 设备事件：与真实事件共用收件箱；字段随事件类型校验。 */
+    public record DevEvent(
+            @NotBlank @Size(min = 8, max = 191) String eventKey,
+            @NotBlank @Pattern(regexp = "^(ENTRY|EXIT|OPEN_RESULT|ONLINE|OFFLINE|HUMAN_ALARM|CREDENTIAL_RESULT|LIGHT_RESULT|DOOR_LEFT_OPEN|LOW_BATTERY)$")
+            String eventType,
+            @NotNull java.time.OffsetDateTime occurredAt,
+            String userId,
+            String orderId,
+            String operationId,
+            @Pattern(regexp = "^(SUCCEEDED|FAILED)$") String result,
+            @Min(1) Long generation,
+            @Min(0) @Max(100) Integer batteryPercent) { }
 }

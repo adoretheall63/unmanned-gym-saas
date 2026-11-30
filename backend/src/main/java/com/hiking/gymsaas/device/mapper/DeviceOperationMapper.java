@@ -24,4 +24,8 @@ public interface DeviceOperationMapper extends BaseMapper<DeviceOperation> {
             + "WHERE id = #{id} AND status IN ('PENDING','RUNNING')")
     int markFailed(@Param("id") long id, @Param("now") LocalDateTime now, @Param("errorCode") String errorCode,
                    @Param("errorMessage") String errorMessage, @Param("resultSummary") String resultSummary);
+    /** 8.4 确认入场后把 OPEN 任务绑定到店，保证同一操作不会创建第二次到店（entry_visit_guard）。 */
+    @Update("UPDATE device_operation SET visit_id = #{visitId}, entry_visit_guard = #{visitId} "
+            + "WHERE id = #{id} AND status = 'SUCCEEDED' AND entry_visit_guard IS NULL")
+    int bindEntryVisit(@Param("id") long id, @Param("visitId") long visitId);
 }

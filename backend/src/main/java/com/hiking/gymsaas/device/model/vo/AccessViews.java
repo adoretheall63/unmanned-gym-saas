@@ -26,4 +26,6 @@ public final class AccessViews {
                          List<String> basisOrderIds) { }
 
     public record DevScenarioResult(String deviceId, String scenario) { }
+
+    public record EventResult(String eventId, boolean duplicate, String processingStatus) { }
 }

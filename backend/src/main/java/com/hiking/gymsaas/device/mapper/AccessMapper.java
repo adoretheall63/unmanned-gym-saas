@@ -92,4 +92,8 @@ public interface AccessMapper {
             + "AND provider = 'MOCK'")
     int updateMockScenario(@Param("deviceId") long deviceId, @Param("merchantId") long merchantId,
                            @Param("scenario") String scenario);
+    /** 16.3 Mock 事件：在线状态只反映设备观察事实，不代表凭证已下发。 */
+    @Update("UPDATE device SET online_status = #{status}, observed_at = #{now} WHERE id = #{deviceId}")
+    int updateOnlineStatus(@Param("deviceId") long deviceId, @Param("status") String status,
+                           @Param("now") java.time.LocalDateTime now);
 }

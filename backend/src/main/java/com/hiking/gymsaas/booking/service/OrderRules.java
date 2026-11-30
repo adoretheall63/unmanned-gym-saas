@@ -1,7 +1,10 @@
 package com.hiking.gymsaas.booking.service;
 
 import com.hiking.gymsaas.store.model.entity.Store;
+import com.hiking.gymsaas.store.service.StoreRules;
+import com.hiking.gymsaas.common.util.UtcTimes;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -15,6 +18,12 @@ public final class OrderRules {
     private static final char[] ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".toCharArray();
 
     private OrderRules() { }
+
+    public static boolean slotInBookingWindow(LocalDateTime nowUtc, LocalDateTime startUtc) {
+        var businessDate = nowUtc.atOffset(ZoneOffset.UTC).atZoneSameInstant(UtcTimes.BUSINESS_ZONE).toLocalDate();
+        return startUtc != null && startUtc.isAfter(nowUtc)
+                && startUtc.isBefore(StoreRules.businessDayStartUtc(businessDate.plusDays(StoreRules.BOOKING_DAYS)));
+    }
 
     public static LocalDateTime payDeadline(LocalDateTime nowUtc, LocalDateTime startUtc) {
         LocalDateTime inFifteenMinutes = nowUtc.plusMinutes(15);

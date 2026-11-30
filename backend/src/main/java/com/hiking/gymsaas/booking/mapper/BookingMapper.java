@@ -61,7 +61,7 @@ public interface BookingMapper {
             + "FROM store WHERE id = #{id}")
     Store storeForRead(long id);
 
-    @Select("SELECT id, name, status FROM merchant WHERE id = #{id}")
+    @Select("SELECT id, name, status FROM merchant WHERE id = #{id} FOR SHARE")
     MerchantRow merchant(long id);
 
     /** 当前读锁定同一用户重叠的有效预约（相邻边界不算重叠）。 */
@@ -70,9 +70,9 @@ public interface BookingMapper {
     List<Long> lockOverlappingOrders(@Param("userId") long userId, @Param("start") LocalDateTime start,
                                      @Param("end") LocalDateTime end);
 
-    @Select("SELECT COUNT(*) FROM visit_settlement WHERE merchant_id = #{merchantId} AND user_id = #{userId} "
-            + "AND status = 'PAYMENT_DUE'")
-    long outstandingPayments(@Param("merchantId") long merchantId, @Param("userId") long userId);
+    @Select("SELECT id FROM visit_settlement WHERE merchant_id = #{merchantId} AND user_id = #{userId} "
+            + "AND status = 'PAYMENT_DUE' LIMIT 1 FOR SHARE")
+    Long outstandingPayment(@Param("merchantId") long merchantId, @Param("userId") long userId);
 
     /** 原子占位：容量不足或时段非 OPEN 时返回 0，绝不超卖（门店/商家范围显式绑定）。 */
     @Update("UPDATE store_slot SET reserved_count = reserved_count + 1 "

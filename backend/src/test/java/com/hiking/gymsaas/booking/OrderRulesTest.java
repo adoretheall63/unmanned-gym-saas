@@ -10,6 +10,14 @@ import org.junit.jupiter.api.Test;
 
 /** 下单/支付规则纯函数：支付截止取较早者、订单号/流水号格式、规则快照字段。 */
 class OrderRulesTest {
+    @Test
+    void bookingWindowUsesShanghaiMidnightAndExcludesStartedSlots() {
+        LocalDateTime now = LocalDateTime.parse("2026-11-30T16:00:00");
+        LocalDateTime cutoff = LocalDateTime.parse("2026-12-07T16:00:00");
+        assertFalse(OrderRules.slotInBookingWindow(now, now));
+        assertTrue(OrderRules.slotInBookingWindow(now, cutoff.minusHours(1)));
+        assertFalse(OrderRules.slotInBookingWindow(now, cutoff));
+    }
 
     @Test
     void payDeadlineTakesTheEarlierOfFifteenMinutesAndSlotStart() {

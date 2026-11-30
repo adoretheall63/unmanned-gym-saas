@@ -81,8 +81,7 @@ public class OrderServiceImpl implements OrderService {
                     // 锁内当前时间：时段开始与支付截止都用同一个时间基准
                     LocalDateTime now = reader.lockedNow();
 
-                    if (!"OPEN".equals(slot.getStatus()) || slot.getStartAt() == null
-                            || !slot.getStartAt().isAfter(now)) {
+                    if (!"OPEN".equals(slot.getStatus()) || !OrderRules.slotInBookingWindow(now, slot.getStartAt())) {
                         throw new BusinessException(ErrorCode.SLOT_UNAVAILABLE);
                     }
                     var merchant = reader.merchant(merchantId);
@@ -100,7 +99,7 @@ public class OrderServiceImpl implements OrderService {
                             throw new BusinessException(ErrorCode.BOOKING_RESTRICTED);
                         }
                     }
-                    if (reader.outstandingPayments(merchantId, userId) > 0) {
+                    if (reader.outstandingPayment(merchantId, userId) != null) {
                         throw new BusinessException(ErrorCode.OUTSTANDING_PAYMENT);
                     }
                     if (!reader.lockOverlappingOrders(userId, slot.getStartAt(), slot.getEndAt()).isEmpty()) {

@@ -23,6 +23,10 @@ import org.apache.ibatis.annotations.Update;
 @InterceptorIgnore(tenantLine = "true")
 public interface VisitMapper extends BaseMapper<VisitSession> {
 
+    /** 锁内当前时间（DB UTC），统一账单预估/确认时间基准。 */
+    @Select("SELECT UTC_TIMESTAMP(3)")
+    LocalDateTime lockedNow();
+
     @Select("SELECT * FROM visit_session WHERE id = #{id} FOR UPDATE")
     VisitSession lockVisit(long id);
 

@@ -99,7 +99,7 @@ class EntitySchemaTest {
             tableCount++;
         }
         assertEquals(26, tableCount);
-        assertEquals(369, columnCount);
+        assertEquals(370, columnCount);
     }
 
     @Test

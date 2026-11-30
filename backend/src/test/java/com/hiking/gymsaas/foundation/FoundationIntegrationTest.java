@@ -100,6 +100,49 @@ class FoundationIntegrationTest {
     @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
     @Test
+    void bookingEnforcesWindowAndReadsCurrentEligibility() throws Exception {
+        long store = insertStore(merchantA);
+        jdbc.update("UPDATE store SET status='OPEN' WHERE id=?", store);
+        String customer = customerLogin("CUSTOMER_A");
+        var cutoff = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).plusDays(6).atTime(16, 0);
+        long order = 0;
+        for (var start : List.of(cutoff.minusHours(3), cutoff)) {
+            boolean inWindow = start.isBefore(cutoff);
+            jdbc.update("INSERT INTO store_slot(merchant_id,store_id,start_at,end_at,capacity,price_cent)"
+                    + " VALUES(?,?,?,?,10,1000)", merchantA, store, start, start.plusHours(1));
+            long slot = jdbc.queryForObject("SELECT id FROM store_slot WHERE store_id=? AND start_at=?",
+                    Long.class, store, start);
+            var response = mvc.perform(post("/app/orders").header("Authorization", bearer(customer))
+                    .header("Idempotency-Key", prefix + "-" + slot).contentType("application/json")
+                    .content(json.writeValueAsString(Map.of("slotId", Long.toString(slot), "benefitType", "TIME_FEE"))))
+                    .andExpect(status().is(inWindow ? 201 : 409)).andReturn().getResponse();
+            var body = json.readTree(response.getContentAsString());
+            if (inWindow) order = body.at("/data/id").asLong();
+            else assertEquals("SLOT_UNAVAILABLE", body.path("code").asText());
+        }
+        long user = jdbc.queryForObject("SELECT user_id FROM booking_order WHERE id=?", Long.class, order);
+        jdbc.update("INSERT INTO visit_session(merchant_id,store_id,user_id,visit_no,entry_at,entry_source,"
+                + "authorized_end_at,last_order_id) VALUES(?,?,?,?,UTC_TIMESTAMP(3),'DEVICE',"
+                + "UTC_TIMESTAMP(3)+INTERVAL 1 HOUR,?)", merchantA, store, user, prefix, order);
+        long visit = jdbc.queryForObject("SELECT id FROM visit_session WHERE visit_no=?", Long.class, prefix);
+        jdbc.update("INSERT INTO visit_settlement(merchant_id,store_id,user_id,visit_id,calculation_snapshot) "
+                + "VALUES(?,?,?,?,JSON_OBJECT())", merchantA, store, user, visit);
+        var mapper = sql.getMapper(com.hiking.gymsaas.booking.mapper.BookingMapper.class);
+        var before = new org.springframework.transaction.support.TransactionTemplate(manager);
+        var writer = new org.springframework.transaction.support.TransactionTemplate(manager);
+        writer.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        before.executeWithoutResult(tx -> {
+            assertNotNull(mapper.storeForRead(store));
+            writer.executeWithoutResult(other -> {
+                jdbc.update("UPDATE merchant SET status='DISABLED' WHERE id=?", merchantA);
+                jdbc.update("UPDATE visit_settlement SET status='PAYMENT_DUE' WHERE visit_id=?", visit);
+            });
+            assertEquals("DISABLED", mapper.merchant(merchantA).status());
+            assertNotNull(mapper.outstandingPayment(merchantA, user));
+        });
+    }
+
+    @Test
     void storeProfileReplayRequiresTheOriginalIfMatch() throws Exception {
         String path = "/admin/stores/" + insertStore(merchantA);
         String version = mvc.perform(get(path).header("Authorization", bearer(tokenA)))

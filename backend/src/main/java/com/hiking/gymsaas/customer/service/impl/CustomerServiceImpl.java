@@ -211,6 +211,17 @@ public class CustomerServiceImpl implements CustomerService {
                     reversal.setOccurredAt(now);
                     creditEvents.insert(reversal);
                     relations.addCredit(merchantId, original.getUserId(), reversal.getScoreDelta());
+                    // Q077：冲正后必须按最近 30 天有效爽约次数重算预约限制，而不是只改分数
+                    long recentNoShows = relations.effectiveNoShowPenalties(merchantId, original.getUserId(),
+                            now.minusDays(30));
+                    var relation = relations.relation(merchantId, original.getUserId());
+                    LocalDateTime until = CustomerRules.restrictionAfterReversal(recentNoShows, now,
+                            relation == null ? null : relation.getBookingRestrictedUntil());
+                    if (until == null) {
+                        relations.releaseRestriction(merchantId, original.getUserId());
+                    } else {
+                        relations.applyRestriction(merchantId, original.getUserId(), until);
+                    }
                     return new IdempotencyService.Outcome<>(200, creditView(reversal));
                 });
     }

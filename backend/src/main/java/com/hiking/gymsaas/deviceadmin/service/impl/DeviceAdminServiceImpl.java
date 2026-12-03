@@ -331,6 +331,10 @@ public class DeviceAdminServiceImpl implements DeviceAdminService {
                     var device = admin.deviceForMerchant(old.getDeviceId(), old.getMerchantId());
                     if (device == null) throw new BusinessException(ErrorCode.NOT_FOUND);
                     LocalDateTime now = admin.lockedNow();
+                    // P1：先以条件更新抢占旧命令（并发重试单一赢家），再创建新命令；两写同事务
+                    if (operations.supersede(old.getId()) != 1) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                    }
                     var operation = new DeviceOperation();
                     operation.setMerchantId(old.getMerchantId());
                     operation.setStoreId(old.getStoreId());
@@ -348,7 +352,6 @@ public class DeviceAdminServiceImpl implements DeviceAdminService {
                     operation.setNextAttemptAt(now);
                     operation.setRequestSummary(old.getRequestSummary());
                     operationWriter.insert(operation);
-                    operations.supersede(old.getId());
                     applyMockScenario(operation, device, now);
                     return new IdempotencyService.Outcome<>(202,
                             operationSnapshot(operationWriter.selectById(operation.getId()),

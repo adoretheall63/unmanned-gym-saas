@@ -57,9 +57,10 @@ public class MediaServiceImpl implements MediaService {
         if (!MediaRules.validRange(start, end)) throw new BusinessException(ErrorCode.VALIDATION_ERROR);
         if (visitId != null && !visitId.isBlank()) {
             var visit = visit(visitId);
+            // P1：带消费记录查询时，范围必须完整落在该到店有效时段内（未离场以当前时刻为上限）
+            LocalDateTime validTo = visit.getExitAt() != null ? visit.getExitAt() : media.lockedNow();
             if (!visit.getStoreId().equals(device.getStoreId())
-                    || visit.getEntryAt().isAfter(end)
-                    || (visit.getExitAt() != null && visit.getExitAt().isBefore(start))) {
+                    || start.isBefore(visit.getEntryAt()) || end.isAfter(validTo)) {
                 throw new BusinessException(ErrorCode.STATE_CONFLICT);
             }
         }
@@ -84,7 +85,11 @@ public class MediaServiceImpl implements MediaService {
         LocalDateTime start = utc(input.startAt());
         LocalDateTime end = utc(input.endAt());
         if (!MediaRules.validRange(start, end)) throw new BusinessException(ErrorCode.VALIDATION_ERROR);
-        if (start.isBefore(visit.getEntryAt())) throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        // P1：回放范围必须完整落在入场至已确认离场（或当前时刻）的消费区间内
+        LocalDateTime validTo = visit.getExitAt() != null ? visit.getExitAt() : media.lockedNow();
+        if (start.isBefore(visit.getEntryAt()) || end.isAfter(validTo)) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
         return authorization(device, "PLAYBACK", start, end);
     }
 

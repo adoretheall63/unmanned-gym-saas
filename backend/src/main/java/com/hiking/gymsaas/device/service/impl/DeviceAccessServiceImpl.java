@@ -103,6 +103,12 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                     if (existing != null) {
                         return new IdempotencyService.Outcome<>(202, view(existing, order, device, store, now));
                     }
+                    // 失败任务可安全重试：旧 FAILED 置 SUPERSEDED，新任务使用新业务键，
+                    // 唯一键 uk_open_order_unresolved 仍保证同一订单最多一个未决 OPEN。
+                    var failed = mapper.latestFailedOpenOperation(id, userId, device.getId());
+                    if (failed != null && mapper.supersedeFailedOpen(failed.getId()) != 1) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                    }
 
                     var operation = new DeviceOperation();
                     operation.setMerchantId(order.getMerchantId());
@@ -112,7 +118,8 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                     operation.setOrderId(id);
                     operation.setOperationNo(DeviceRules.operationNo(now));
                     operation.setAction("OPEN");
-                    operation.setBusinessKey("OPEN:" + id + ":" + device.getId());
+                    operation.setBusinessKey("OPEN:" + id + ":" + device.getId() + ":"
+                            + operation.getOperationNo());
                     operation.setStatus("PENDING");
                     operation.setAttempts(0L);
                     operation.setNextAttemptAt(now);

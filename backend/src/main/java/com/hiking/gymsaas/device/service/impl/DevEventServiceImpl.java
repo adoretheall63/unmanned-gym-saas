@@ -86,7 +86,9 @@ public class DevEventServiceImpl implements DevEventService {
                     try {
                         events.insert(event);
                     } catch (DuplicateKeyException ex) {
-                        var raced = events.byDedupKey(id, input.eventKey());
+                        // 当前读确认已提交事件；普通快照读在 REPEATABLE READ 下可能看不到并发提交
+                        var raced = events.byDedupKeyForUpdate(id, input.eventKey());
+                        if (raced == null) throw new BusinessException(ErrorCode.STATE_CONFLICT);
                         return new IdempotencyService.Outcome<>(202, result(raced, true));
                     }
                     process(event, input, device.getStoreId(), now);

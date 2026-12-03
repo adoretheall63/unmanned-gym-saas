@@ -15,6 +15,11 @@ public interface DeviceEventMapper extends BaseMapper<DeviceEvent> {
     DeviceEvent byDedupKey(@org.apache.ibatis.annotations.Param("deviceId") long deviceId,
                            @org.apache.ibatis.annotations.Param("dedupKey") String dedupKey);
 
+    /** 并发去重：唯一键冲突后用当前读确认最新已提交事件，避免事务旧快照读不到。 */
+    @Select("SELECT * FROM device_event WHERE device_id = #{deviceId} AND dedup_key = #{dedupKey} FOR UPDATE")
+    DeviceEvent byDedupKeyForUpdate(@org.apache.ibatis.annotations.Param("deviceId") long deviceId,
+                                    @org.apache.ibatis.annotations.Param("dedupKey") String dedupKey);
+
     @Select("SELECT * FROM device_event WHERE id = #{id}")
     DeviceEvent event(long id);
 }

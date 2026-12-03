@@ -49,4 +49,14 @@ class ReviewRulesTest {
         assertEquals("SUSPECTED_EXIT / visit=7 / order=9", ReviewRules.summary("SUSPECTED_EXIT", 7L, 9L));
         assertEquals("UNKNOWN", ReviewRules.summary(null, null, null));
     }
+
+    @Test
+    void presenceCategoriesRequireVerifiedPresenceBeforeClose() {
+        assertTrue(ReviewRules.presenceCategory("SUSPECTED_EXIT"));
+        assertTrue(ReviewRules.presenceCategory("MISSING_ENTRY"));
+        assertTrue(ReviewRules.presenceCategory("SUSPECTED_INTRUSION"));
+        assertTrue(ReviewRules.presenceCategory("HUMAN_ALARM"));
+        assertFalse(ReviewRules.presenceCategory("CARD_REFUND"));
+        assertFalse(ReviewRules.presenceCategory(null));
+    }
 }

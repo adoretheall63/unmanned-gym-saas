@@ -49,6 +49,12 @@ public final class ReviewRules {
         return summary.length() > maxLength ? summary.substring(0, maxLength) : summary;
     }
 
+    /** 影响在场核验的待办：未核实在场前关闭会与到店事实冲突（Q104）。 */
+    public static boolean presenceCategory(String category) {
+        return category != null && java.util.Set.of("SUSPECTED_EXIT", "MISSING_ENTRY",
+                "SUSPECTED_INTRUSION", "DOOR_LEFT_OPEN", "HUMAN_ALARM").contains(category);
+    }
+
     public static String summary(String category, Long visitId, Long orderId) {
         StringBuilder text = new StringBuilder(category == null ? "UNKNOWN" : category);
         if (visitId != null) text.append(" / visit=").append(visitId);

@@ -59,4 +59,28 @@ public class PaymentServiceImpl implements PaymentService {
         mapper.insertRefund(merchantId, userId, paymentNo, orderId, receipt.getId(), businessKey, amountCent, now);
         return new RefundResult(mapper.byBusinessKey(merchantId, businessKey), remaining - amountCent);
     }
+
+    @Override
+    public RefundResult refundOrderFeeOnce(long merchantId, long userId, long orderId, long amountCent) {
+        PaymentRecord receipt = mapper.lockReceipt(orderId, merchantId, userId);
+        if (receipt == null) throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        long refunded = mapper.refundedCent(orderId, merchantId, userId);
+        long remaining = PaymentRules.remainingRefundable(receipt.getAmountCent(), refunded);
+        String businessKey = "ORDER_REFUND_ONCE:" + orderId;
+        PaymentRecord existing = mapper.byBusinessKey(merchantId, businessKey);
+        if (existing != null) return new RefundResult(existing, remaining);
+        long amount = Math.min(amountCent, remaining);
+        if (amount <= 0) return new RefundResult(null, remaining);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        try {
+            mapper.insertRefund(merchantId, userId, OrderRules.paymentNo(now), orderId, receipt.getId(),
+                    businessKey, amount, now);
+        } catch (DuplicateKeyException ex) {
+            // 并发收尾：另一事务已写入全额退款，读取原流水
+            return new RefundResult(mapper.byBusinessKey(merchantId, businessKey),
+                    PaymentRules.remainingRefundable(receipt.getAmountCent(),
+                            mapper.refundedCent(orderId, merchantId, userId)));
+        }
+        return new RefundResult(mapper.byBusinessKey(merchantId, businessKey), remaining - amount);
+    }
 }

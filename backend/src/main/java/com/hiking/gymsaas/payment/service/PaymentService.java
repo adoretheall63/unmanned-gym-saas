@@ -15,4 +15,10 @@ public interface PaymentService {
 
     /** 6.5/6.10 模拟退款：锁原成功收款计算占额，正金额 REFUND 关联原款。 */
     RefundResult refundOrderFee(long merchantId, long userId, long orderId, long amountCent);
+
+    /**
+     * 取消收尾专用：同一订单最多一条全额退款流水（businessKey=ORDER_REFUND_ONCE:{orderId}），
+     * 重复执行返回原退款流水，不重复退款；已被部分退款时只退剩余可退金额。
+     */
+    RefundResult refundOrderFeeOnce(long merchantId, long userId, long orderId, long amountCent);
 }

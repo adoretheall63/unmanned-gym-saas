@@ -100,6 +100,22 @@ public interface BookingOrderMapper extends BaseMapper<BookingOrder> {
     int adminMarkCancelPending(@Param("id") long id, @Param("merchantId") long merchantId,
                                @Param("now") LocalDateTime now, @Param("reason") String reason);
 
+    /** 6.5 撤权/命令确认完成后收尾：CANCEL_PENDING 原子转 CANCELLED，重复收尾不再命中。 */
+    @Update("UPDATE booking_order SET status = 'CANCELLED', capacity_held = 0, cancel_stage = 'COMPLETED', "
+            + "cancelled_at = #{now} "
+            + "WHERE id = #{id} AND merchant_id = #{merchantId} AND user_id = #{userId} "
+            + "AND status = 'CANCEL_PENDING' AND capacity_held = 1")
+    int settleCancelPendingScoped(@Param("id") long id, @Param("merchantId") long merchantId,
+                                   @Param("userId") long userId, @Param("now") LocalDateTime now);
+
+    /** 6.9 商家取消的撤权确认后收尾。 */
+    @Update("UPDATE booking_order SET status = 'CANCELLED', capacity_held = 0, cancel_stage = 'COMPLETED', "
+            + "cancelled_at = #{now} "
+            + "WHERE id = #{id} AND merchant_id = #{merchantId} "
+            + "AND status = 'CANCEL_PENDING' AND capacity_held = 1")
+    int adminSettleCancelPending(@Param("id") long id, @Param("merchantId") long merchantId,
+                                 @Param("now") LocalDateTime now);
+
     /** 过期候选：只返回待支付且已过截止的订单，批量回收名额。 */
     @Select("SELECT id FROM booking_order WHERE status = 'PENDING_PAYMENT' AND capacity_held = 1 "
             + "AND pay_deadline <= #{now} ORDER BY pay_deadline, id LIMIT #{limit}")

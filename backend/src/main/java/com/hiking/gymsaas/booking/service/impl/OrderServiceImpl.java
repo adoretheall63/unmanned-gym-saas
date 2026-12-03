@@ -233,8 +233,13 @@ public class OrderServiceImpl implements OrderService {
                     LocalDateTime now = reader.lockedNow();
                     var mode = OrderRules.cancelMode(order.getStatus(), order.getStartAt(), now);
                     return switch (mode) {
-                        case ALREADY_CANCELLED, ALREADY_CANCEL_PENDING ->
+                        case ALREADY_CANCELLED ->
                                 new IdempotencyService.Outcome<>(202, viewReloaded(id));
+                        case ALREADY_CANCEL_PENDING -> {
+                            // P1 收尾：撤权/开门命令确认完成后，同事务完成退款、释放名额与订单终态
+                            completePendingCancel(order, userId, now);
+                            yield new IdempotencyService.Outcome<>(202, viewReloaded(id));
+                        }
                         case NOT_CANCELLABLE -> throw new BusinessException(ErrorCode.STATE_CONFLICT);
                         case UNPAID_CANCEL -> {
                             if (orders.cancelUnpaidScoped(id, order.getMerchantId(), userId, now,
@@ -312,7 +317,9 @@ public class OrderServiceImpl implements OrderService {
                                 reader.releaseCapacity(order.getSlotId(), merchantId, order.getStoreId());
                             }
                         }
-                        case "CANCELLED", "CANCEL_PENDING" -> { /* 已完成/处理中：返回当前状态 */ }
+                        case "CANCELLED" -> { /* 已完成：返回当前状态 */ }
+                        case "CANCEL_PENDING" ->
+                                completePendingAdminCancel(order, now);
                         default -> throw new BusinessException(ErrorCode.ORDER_ALREADY_USED);
                     }
                     reviewTasks.resolve(taskId, merchantId, "订单故障取消：" + input.reason(), adminId, now);
@@ -365,8 +372,27 @@ public class OrderServiceImpl implements OrderService {
     private void refundOrderFee(BookingOrder order) {
         long amount = order.getBaseAmountCent() == null ? 0 : order.getBaseAmountCent();
         if (amount > 0) {
-            payments.refundOrderFee(order.getMerchantId(), order.getUserId(), order.getId(), amount);
+            // 取消收尾用确定性退款键：重复收尾/回调重试不重复退款
+            payments.refundOrderFeeOnce(order.getMerchantId(), order.getUserId(), order.getId(), amount);
         }
+    }
+
+    /** 撤权/命令均已确认后，同一事务完成已支付订单的取消收尾。 */
+    private void completePendingCancel(BookingOrder order, long userId, LocalDateTime now) {
+        if (reader.pendingOrderOperations(order.getId(), userId) > 0) return;
+        if (orders.settleCancelPendingScoped(order.getId(), order.getMerchantId(), userId, now) != 1) {
+            return;
+        }
+        refundOrderFee(order);
+        reader.releaseCapacity(order.getSlotId(), order.getMerchantId(), order.getStoreId());
+    }
+
+    /** 商家取消的撤权确认收尾。 */
+    private void completePendingAdminCancel(BookingOrder order, LocalDateTime now) {
+        if (reader.pendingOrderOperations(order.getId(), order.getUserId()) > 0) return;
+        if (orders.adminSettleCancelPending(order.getId(), order.getMerchantId(), now) != 1) return;
+        refundOrderFee(order);
+        reader.releaseCapacity(order.getSlotId(), order.getMerchantId(), order.getStoreId());
     }
 
     @Override

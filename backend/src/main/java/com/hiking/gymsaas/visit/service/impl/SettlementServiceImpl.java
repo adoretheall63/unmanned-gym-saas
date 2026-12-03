@@ -32,6 +32,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 账单实现（Q061–Q067）：
@@ -189,6 +190,7 @@ public class SettlementServiceImpl implements SettlementService {
     // ---------- 9.10 人工调整 ----------
 
     @Override
+    @Transactional
     public VisitViews.Settlement adjust(String visitId, SettlementRequests.Adjustment input) {
         long merchantId = CurrentIdentity.merchantId();
         long adminId = CurrentIdentity.admin().id();
@@ -235,6 +237,7 @@ public class SettlementServiceImpl implements SettlementService {
     // ---------- 9.11 退还多付超时款 ----------
 
     @Override
+    @Transactional
     public SettlementViews.RefundResult refund(String visitId, SettlementRequests.Refund input) {
         long merchantId = CurrentIdentity.merchantId();
         long adminId = CurrentIdentity.admin().id();

@@ -200,6 +200,15 @@ public class CustomerServiceImpl implements CustomerService {
                             || (task.getUserId() != null && !task.getUserId().equals(original.getUserId()))) {
                         throw new BusinessException(ErrorCode.STATE_CONFLICT);
                     }
+                    var order = orders.lockOrderScoped(original.getOrderId(), merchantId, original.getUserId());
+                    if (order == null || "NO_SHOW".equals(order.getStatus())) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                    }
+                    if (task.getOrderId() != null ? !task.getOrderId().equals(order.getId())
+                            : task.getVisitId() == null || creditEvents.visitContainsOrder(task.getVisitId(),
+                                    order.getId(), merchantId, original.getUserId()) == 0) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                    }
                     var reversal = new CreditEvent();
                     reversal.setMerchantId(merchantId);
                     reversal.setUserId(original.getUserId());

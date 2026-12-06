@@ -231,7 +231,8 @@ public class ReviewTaskServiceImpl implements ReviewTaskService {
                 && tasks.cardRefundPending(merchantId, task.getMemberCardId()) > 0) {
             throw new BusinessException(ErrorCode.REVIEW_DEPENDENCY);
         }
-        if (task.getUserId() != null && tasks.faceDeletePending(merchantId, task.getUserId()) > 0) {
+        if ("FACE_DELETE".equals(task.getCategory()) && task.getUserId() != null
+                && tasks.faceDeletePending(merchantId, task.getUserId()) > 0) {
             throw new BusinessException(ErrorCode.REVIEW_DEPENDENCY);
         }
         if (task.getVisitId() != null && ReviewRules.presenceCategory(task.getCategory())

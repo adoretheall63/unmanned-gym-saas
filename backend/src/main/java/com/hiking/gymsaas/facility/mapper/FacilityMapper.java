@@ -36,6 +36,12 @@ public interface FacilityMapper {
     @Select("SELECT COUNT(*) FROM review_task WHERE store_id = #{storeId} AND status IN ('OPEN','PROCESSING')")
     long openReviewCount(long storeId);
 
+    @Select("SELECT COUNT(*) FROM visit_session WHERE store_id = #{storeId} AND status = 'IN_STORE' FOR UPDATE")
+    long lockInStoreCount(long storeId);
+
+    @Select("SELECT COUNT(*) FROM review_task WHERE store_id = #{storeId} AND status IN ('OPEN','PROCESSING') FOR UPDATE")
+    long lockOpenReviewCount(long storeId);
+
     @Update("UPDATE store SET light_mode = #{mode}, light_generation = #{generation} "
             + "WHERE id = #{storeId} AND merchant_id = #{merchantId}")
     int updateLightMode(@Param("storeId") long storeId, @Param("merchantId") long merchantId,

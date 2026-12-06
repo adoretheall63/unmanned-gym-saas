@@ -20,6 +20,7 @@ public enum ErrorCode {
     RULE_CONFLICT(HttpStatus.CONFLICT, "规则变更与已有承诺冲突"),
     SLOT_COMMITTED(HttpStatus.CONFLICT, "该时段已被承诺，不能修改"),
     OCCUPANCY_UNKNOWN(HttpStatus.CONFLICT, "当前在场人数无法确认容量安全"),
+    LIGHT_OFF_UNSAFE(HttpStatus.CONFLICT, "门店在场情况尚不允许关灯"),
     FILE_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "上传文件过大"),
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "不支持的文件类型"),
     // 预约与支付（#10）

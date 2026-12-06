@@ -108,6 +108,15 @@ public class FacilityServiceImpl implements FacilityService {
             if (!"ACTIVE".equals(device.getStatus())) {
                 throw new BusinessException(ErrorCode.STATE_CONFLICT);
             }
+            if ("LIGHT_OFF".equals(input.action()) && (!"HEALTHY".equals(store.getMessageHealth())
+                    || facilities.lockInStoreCount(id) > 0 || facilities.lockOpenReviewCount(id) > 0)) {
+                throw new BusinessException(ErrorCode.LIGHT_OFF_UNSAFE);
+            }
+            int generation = FacilityRules.nextGeneration(store.getLightGeneration() == null
+                    ? 0 : store.getLightGeneration().intValue());
+            if (facilities.updateLightMode(id, merchantId, "MANUAL", generation) != 1) {
+                throw new BusinessException(ErrorCode.STATE_CONFLICT);
+            }
             LocalDateTime now = facilities.lockedNow();
             var operation = new DeviceOperation();
             operation.setMerchantId(merchantId);
@@ -115,7 +124,7 @@ public class FacilityServiceImpl implements FacilityService {
             operation.setDeviceId(deviceId);
             operation.setOperationNo(DeviceRules.operationNo(now));
             operation.setAction(input.action());
-            operation.setGeneration(store.getLightGeneration() == null ? 0L : store.getLightGeneration());
+            operation.setGeneration((long) generation);
             operation.setBusinessKey("LIGHT:" + id + ":" + deviceId + ":" + operation.getGeneration() + ":"
                     + operation.getOperationNo());
             operation.setStatus("PENDING");

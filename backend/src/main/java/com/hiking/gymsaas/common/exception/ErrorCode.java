@@ -9,6 +9,7 @@ public enum ErrorCode {
     NOT_FOUND(HttpStatus.NOT_FOUND, "资源不存在或不可访问"),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "不支持该请求方式"),
     STATE_CONFLICT(HttpStatus.CONFLICT, "当前状态不允许该操作"),
+    ORDER_ALREADY_USED(HttpStatus.CONFLICT, "订单已使用，不能取消"),
     IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "同一幂等键的请求内容不一致"),
     ETAG_MISMATCH(HttpStatus.PRECONDITION_FAILED, "配置已变化，请刷新后重试"),
     PRECONDITION_REQUIRED(HttpStatus.PRECONDITION_REQUIRED, "缺少并发更新前置条件"),

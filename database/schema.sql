@@ -86,6 +86,7 @@ CREATE TABLE `store` (
   `slot_price_cent` BIGINT NOT NULL DEFAULT 1000 COMMENT '每六十分钟默认售价，整数分',
   `overtime_price_cent` BIGINT NOT NULL DEFAULT 100 COMMENT '超时每分钟单价，整数分',
   `overtime_cap_cent` BIGINT NOT NULL DEFAULT 3000 COMMENT '连续使用超时封顶，整数分',
+  `capacity_schedule` JSON NOT NULL DEFAULT (JSON_ARRAY()) COMMENT '北京时间逐小时容量模板；空数组使用门店默认容量',
   `status` VARCHAR(32) NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN CLOSED DISABLED',
   `admission_paused` TINYINT NOT NULL DEFAULT 0 COMMENT '暂停新入场',
   `pause_reason` VARCHAR(255) NULL COMMENT '暂停原因',

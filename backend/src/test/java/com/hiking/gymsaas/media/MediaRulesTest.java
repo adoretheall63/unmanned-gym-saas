@@ -8,6 +8,22 @@ import org.junit.jupiter.api.Test;
 
 /** 媒体/人脸规则：24 小时查询上限、Mock 片段、授权 ID、人脸政策。 */
 class MediaRulesTest {
+    @Test
+    void authorizationRequiresSupportedModeAndAvailableProvider() {
+        var camera = new com.hiking.gymsaas.device.model.entity.Device();
+        camera.setId(7L);
+        camera.setStatus("ACTIVE");
+        camera.setProvider("MOCK");
+        camera.setCapabilities(new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("liveVideo", true));
+        assertEquals("mock://live/7", MediaRules.authorizationUrl(camera, "LIVE"));
+        assertThrows(com.hiking.gymsaas.common.exception.BusinessException.class,
+                () -> MediaRules.authorizationUrl(camera, "PLAYBACK"));
+        camera.setProvider("EZVIZ");
+        assertEquals(com.hiking.gymsaas.common.exception.ErrorCode.VIDEO_AUTHORIZATION_UNAVAILABLE,
+                assertThrows(com.hiking.gymsaas.common.exception.BusinessException.class,
+                        () -> MediaRules.authorizationUrl(camera, "LIVE")).code());
+    }
+
     private static final LocalDateTime START = LocalDateTime.of(2026, 11, 25, 0, 0);
 
     @Test

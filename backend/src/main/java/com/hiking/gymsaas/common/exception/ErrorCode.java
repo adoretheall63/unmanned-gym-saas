@@ -9,6 +9,7 @@ public enum ErrorCode {
     NOT_FOUND(HttpStatus.NOT_FOUND, "资源不存在或不可访问"),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "不支持该请求方式"),
     STATE_CONFLICT(HttpStatus.CONFLICT, "当前状态不允许该操作"),
+    CAPABILITY_UNSUPPORTED(HttpStatus.UNPROCESSABLE_ENTITY, "设备未验证该能力"),
     IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "同一幂等键的请求内容不一致"),
     ETAG_MISMATCH(HttpStatus.PRECONDITION_FAILED, "配置已变化，请刷新后重试"),
     PRECONDITION_REQUIRED(HttpStatus.PRECONDITION_REQUIRED, "缺少并发更新前置条件"),
@@ -30,6 +31,7 @@ public enum ErrorCode {
     BOOKING_RESTRICTED(HttpStatus.FORBIDDEN, "本人当前被限制在该商家预约"),
     OUTSTANDING_PAYMENT(HttpStatus.FORBIDDEN, "本人在该商家存在待缴费用"),
     DEPENDENCY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "依赖服务暂不可用"),
+    VIDEO_AUTHORIZATION_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "录像授权服务不可用"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "服务暂不可用");
 
     private final HttpStatus status;

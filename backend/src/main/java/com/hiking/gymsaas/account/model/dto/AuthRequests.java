@@ -3,6 +3,7 @@ package com.hiking.gymsaas.account.model.dto;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 public final class AuthRequests {
@@ -20,6 +21,16 @@ public final class AuthRequests {
     public record Nickname(@NotBlank @Size(max = 64) String nickname) { }
     public record PhoneBinding(@NotBlank @Size(max = 512) @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String phoneCode) {
         @Override public String toString() { return "PhoneBinding[credentials=REDACTED]"; }
+    }
+
+    /** §20.1 只受理发送登录验证码；不得记录号码明文或验证码。 */
+    public record PhoneChallenge(@NotBlank @Pattern(regexp = "^\\+861[3-9][0-9]{9}$") String phone) { }
+
+    /** §20.2 登录验证码只在服务端校验摘要，响应与日志均不出现明文。 */
+    public record PhoneLogin(@NotBlank @Size(max = 64) String challengeId,
+                             @NotBlank @Pattern(regexp = "^[0-9]{6}$")
+                             @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String smsCode) {
+        @Override public String toString() { return "PhoneLogin[credentials=REDACTED]"; }
     }
     public record ChangePassword(
             @NotBlank @Size(max = 128) @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String oldPassword,

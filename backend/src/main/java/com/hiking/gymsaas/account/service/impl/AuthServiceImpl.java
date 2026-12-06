@@ -7,7 +7,9 @@ import com.hiking.gymsaas.account.model.vo.AuthViews;
 import com.hiking.gymsaas.account.service.AuthService;
 import com.hiking.gymsaas.account.service.IdentityService;
 import com.hiking.gymsaas.account.service.PasswordRules;
+import com.hiking.gymsaas.account.service.PhoneChallengeService;
 import com.hiking.gymsaas.account.service.PhoneCipher;
+import com.hiking.gymsaas.account.service.PhoneLookupHasher;
 import com.hiking.gymsaas.account.service.WechatLoginClient;
 import com.hiking.gymsaas.common.exception.BusinessException;
 import com.hiking.gymsaas.common.exception.ErrorCode;
@@ -40,12 +42,15 @@ public class AuthServiceImpl implements AuthService {
     private final AuditService audit;
     private final IdempotencyService idempotency;
     private final PhoneCipher phones;
+    private final PhoneLookupHasher phoneLookup;
+    private final PhoneChallengeService challenges;
     private final TransactionTemplate transactions;
     private final String dummyHash;
 
     public AuthServiceImpl(IdentityMapper mapper, IdentityService identities, PasswordEncoder passwords,
                            JwtTokens tokens, AuthRateLimiter limiter, WechatLoginClient wechat, DevAccess dev,
                            AuditService audit, IdempotencyService idempotency, PhoneCipher phones,
+                           PhoneLookupHasher phoneLookup, PhoneChallengeService challenges,
                            PlatformTransactionManager manager) {
         this.mapper = mapper;
         this.identities = identities;
@@ -57,6 +62,8 @@ public class AuthServiceImpl implements AuthService {
         this.audit = audit;
         this.idempotency = idempotency;
         this.phones = phones;
+        this.phoneLookup = phoneLookup;
+        this.challenges = challenges;
         transactions = new TransactionTemplate(manager);
         dummyHash = passwords.encode(java.util.UUID.randomUUID().toString());
     }
@@ -169,6 +176,9 @@ public class AuthServiceImpl implements AuthService {
                     // shortcut: fixture-only exchange, replace with the provider's one-time exchange when enabled.
                     String phone = String.format(Locale.ROOT, "138%08d", Long.parseLong(digest.substring(0, 8), 16) % 100_000_000);
                     mapper.setCustomerPhone(id, phones.encrypt(phone));
+                    if (phoneLookup.configured()) {
+                        mapper.setCustomerPhoneLookup(id, phoneLookup.hash(phone));
+                    }
                     return new Outcome<>(200, profile(mapper.customerProfile(id)));
                 }).data();
     }
@@ -178,9 +188,45 @@ public class AuthServiceImpl implements AuthService {
         long id = CurrentIdentity.customer().id();
         return idempotency.execute("unbindPhone", "DELETE", "/api/v1/app/me/phone-binding", key, null,
                 AuthViews.CustomerProfile.class, () -> {
+                    // 纯手机号主体没有替代登录身份，解绑后无法再登录：按 §2.8/§20.2 拒绝
+                    var current = mapper.customerProfile(id);
+                    if (current == null) throw new BusinessException(ErrorCode.NOT_FOUND);
+                    if (current.getWxAppId() == null) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                    }
                     mapper.setCustomerPhone(id, null);
+                    mapper.setCustomerPhoneLookup(id, null);
                     return new Outcome<>(200, profile(mapper.customerProfile(id)));
                 }).data();
+    }
+
+    @Override
+    public AuthViews.PhoneChallenge phoneChallenge(AuthRequests.PhoneChallenge request, String key,
+                                                   String clientAddress) {
+        var issued = challenges.send(request.phone(), key, clientAddress);
+        return new AuthViews.PhoneChallenge(issued.challengeId(), issued.expiresIn(), issued.resendAfterSeconds());
+    }
+
+    @Override
+    public AuthViews.CustomerToken phoneLogin(AuthRequests.PhoneLogin request, String key) {
+        byte[] phoneHmac = challenges.verify(request.challengeId(), request.smsCode());
+        challenges.registerLoginKey(key, request.challengeId(), request.smsCode());
+        try {
+            var user = mapper.customerByPhoneHmac(phoneHmac);
+            if (user == null) {
+                try {
+                    transactions.executeWithoutResult(status -> mapper.createPhoneCustomer(phoneHmac));
+                } catch (DuplicateKeyException ex) {
+                    // 并发登录：另一请求已创建同号主体，读取已提交结果
+                }
+                user = mapper.customerByPhoneHmac(phoneHmac);
+            }
+            if (user == null) throw new BusinessException(ErrorCode.UNAUTHENTICATED);
+            return customerToken(user);
+        } catch (RuntimeException ex) {
+            challenges.forgetLoginKey(key);
+            throw ex;
+        }
     }
 
     private AuthViews.CustomerProfile profile(CustomerUser user) {

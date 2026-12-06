@@ -62,12 +62,14 @@ public interface AccessMapper {
 
     /** 同订单未决/已成功的 OPEN 任务：直接返回，不因换幂等键重复开门（Q059）。 */
     @Select("SELECT * FROM device_operation WHERE order_id = #{orderId} AND user_id = #{userId} "
-            + "AND action = 'OPEN' AND status IN ('PENDING','RUNNING','SUCCEEDED','UNKNOWN') "
+            + "AND action = 'OPEN' AND (status IN ('PENDING','RUNNING','UNKNOWN') "
+            + "OR (status = 'SUCCEEDED' AND entry_visit_guard IS NULL AND executed_at > #{cutoff})) "
             + "ORDER BY id DESC LIMIT 1 FOR UPDATE")
     @Results(id = "operationRow", value = {
             @Result(column = "request_summary", property = "requestSummary", typeHandler = JacksonTypeHandler.class),
             @Result(column = "result_summary", property = "resultSummary", typeHandler = JacksonTypeHandler.class)})
-    DeviceOperation existingOpenOperation(@Param("orderId") long orderId, @Param("userId") long userId);
+    DeviceOperation existingOpenOperation(@Param("orderId") long orderId, @Param("userId") long userId,
+                                          @Param("cutoff") java.time.LocalDateTime cutoff);
 
     @Select("SELECT * FROM device_operation WHERE id = #{id}")
     @ResultMap("operationRow")

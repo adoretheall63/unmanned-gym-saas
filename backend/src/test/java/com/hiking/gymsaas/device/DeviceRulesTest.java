@@ -8,6 +8,15 @@ import org.junit.jupiter.api.Test;
 
 /** 门禁规则纯函数：开门窗口、确认入场窗口、重试与命令号格式。 */
 class DeviceRulesTest {
+    @Test
+    void requiresAnExplicitRemoteOpenCapability() {
+        var capabilities = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+        assertFalse(DeviceRules.supportsRemoteOpen(null));
+        assertFalse(DeviceRules.supportsRemoteOpen(capabilities));
+        assertFalse(DeviceRules.supportsRemoteOpen(capabilities.put("remoteOpen", "true")));
+        assertTrue(DeviceRules.supportsRemoteOpen(capabilities.put("remoteOpen", true)));
+    }
+
     private static final LocalDateTime START = LocalDateTime.of(2026, 11, 25, 10, 0);
     private static final LocalDateTime END = LocalDateTime.of(2026, 11, 25, 11, 0);
 

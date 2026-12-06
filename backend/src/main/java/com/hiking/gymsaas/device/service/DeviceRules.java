@@ -18,6 +18,11 @@ public final class DeviceRules {
 
     private DeviceRules() { }
 
+    public static boolean supportsRemoteOpen(com.fasterxml.jackson.databind.JsonNode capabilities) {
+        return capabilities != null && capabilities.path("remoteOpen").isBoolean()
+                && capabilities.path("remoteOpen").booleanValue();
+    }
+
     public static boolean openWindow(LocalDateTime nowUtc, LocalDateTime startAt, LocalDateTime endAt) {
         if (startAt == null || endAt == null) return false;
         return nowUtc.isBefore(endAt) && !nowUtc.isBefore(startAt.minusMinutes(EARLY_OPEN_MINUTES));

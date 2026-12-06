@@ -49,12 +49,17 @@ public class OrderServiceImpl implements OrderService {
     private final ReviewTaskMapper reviewTasks;
     private final PaymentService payments;
     private final IdempotencyService idempotency;
+    private final PaidCancellation cancellation;
+    private final com.hiking.gymsaas.booking.mapper.CancellationMapper targets;
     private final AuditService audit;
     private final ObjectMapper json;
 
     public OrderServiceImpl(BookingMapper reader, BookingOrderMapper orders, AdminOrderMapper adminOrders,
                             ReviewTaskMapper reviewTasks, PaymentService payments,
-                            IdempotencyService idempotency, AuditService audit, ObjectMapper json) {
+                            IdempotencyService idempotency, AuditService audit, ObjectMapper json, PaidCancellation cancellation,
+                            com.hiking.gymsaas.booking.mapper.CancellationMapper targets) {
+        this.cancellation = cancellation;
+        this.targets = targets;
         this.reader = reader;
         this.orders = orders;
         this.adminOrders = adminOrders;
@@ -228,6 +233,7 @@ public class OrderServiceImpl implements OrderService {
                     if (probe == null || !probe.getUserId().equals(userId)) {
                         throw new BusinessException(ErrorCode.NOT_FOUND);
                     }
+                    reader.lockCustomerUser(userId);
                     var order = orders.lockOrderScoped(id, probe.getMerchantId(), userId);
                     if (order == null) throw new BusinessException(ErrorCode.NOT_FOUND);
                     LocalDateTime now = reader.lockedNow();
@@ -237,7 +243,7 @@ public class OrderServiceImpl implements OrderService {
                                 new IdempotencyService.Outcome<>(202, viewReloaded(id));
                         case ALREADY_CANCEL_PENDING -> {
                             // P1 收尾：撤权/开门命令确认完成后，同事务完成退款、释放名额与订单终态
-                            completePendingCancel(order, userId, now);
+                            cancellation.finish(order);
                             yield new IdempotencyService.Outcome<>(202, viewReloaded(id));
                         }
                         case NOT_CANCELLABLE -> throw new BusinessException(ErrorCode.STATE_CONFLICT);
@@ -251,19 +257,7 @@ public class OrderServiceImpl implements OrderService {
                             yield new IdempotencyService.Outcome<>(202, viewReloaded(id));
                         }
                         case PAID_CANCEL -> {
-                            // Q071：先确认没有未完成的撤权/开门命令，未知时转取消处理中
-                            if (reader.pendingOrderOperations(id, userId) > 0) {
-                                orders.markCancelPendingScoped(id, order.getMerchantId(), userId, now,
-                                        input.reason());
-                                yield new IdempotencyService.Outcome<>(202, viewReloaded(id));
-                            }
-                            if (orders.cancelPaidScoped(id, order.getMerchantId(), userId, now,
-                                    input.reason()) != 1) {
-                                throw new BusinessException(ErrorCode.STATE_CONFLICT);
-                            }
-                            refundOrderFee(order);
-                            reader.releaseCapacity(order.getSlotId(), order.getMerchantId(),
-                                    order.getStoreId());
+                            cancellation.start(order, input.reason());
                             yield new IdempotencyService.Outcome<>(202, viewReloaded(id));
                         }
                     };
@@ -284,6 +278,9 @@ public class OrderServiceImpl implements OrderService {
                 Map.of("reviewTaskId", input.reviewTaskId(), "reason", input.reason()),
                 OrderViews.Order.class, () -> {
                     long taskId = Ids.parse(input.reviewTaskId());
+                    var probe = orders.selectById(id);
+                    if (probe == null || !probe.getMerchantId().equals(merchantId)) throw new BusinessException(ErrorCode.NOT_FOUND);
+                    reader.lockCustomerUser(probe.getUserId());
                     var task = reviewTasks.lockScoped(taskId, merchantId);
                     if (task == null || "RESOLVED".equals(task.getStatus())) {
                         throw new BusinessException(ErrorCode.NOT_FOUND);
@@ -306,26 +303,23 @@ public class OrderServiceImpl implements OrderService {
                             }
                             reader.releaseCapacity(order.getSlotId(), merchantId, order.getStoreId());
                         }
-                        case "RESERVED" -> {
-                            if (reader.pendingOrderOperations(id, order.getUserId()) > 0) {
-                                orders.adminMarkCancelPending(id, merchantId, now, input.reason());
-                            } else {
-                                if (orders.adminCancelPaid(id, merchantId, now, input.reason()) != 1) {
-                                    throw new BusinessException(ErrorCode.STATE_CONFLICT);
-                                }
-                                refundOrderFee(order);
-                                reader.releaseCapacity(order.getSlotId(), merchantId, order.getStoreId());
-                            }
-                        }
+                        case "RESERVED" -> cancellation.start(order, input.reason());
                         case "CANCELLED" -> { /* 已完成：返回当前状态 */ }
                         case "CANCEL_PENDING" ->
-                                completePendingAdminCancel(order, now);
+                                cancellation.finish(order);
                         default -> throw new BusinessException(ErrorCode.ORDER_ALREADY_USED);
+                    }
+                    var current = viewReloaded(id);
+                    if (!"CANCELLED".equals(current.status())) {
+                        if (targets.associateTask(taskId, merchantId, id, adminId) != 1) throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                        audit.append(merchantId, "ORDER_FAULT_CANCEL_ACCEPTED", "ORDER", id, input.reason(),
+                                Map.of("summary", "商家受理故障取消", "reviewTaskId", taskId));
+                        return new IdempotencyService.Outcome<>(202, current);
                     }
                     reviewTasks.resolve(taskId, merchantId, "订单故障取消：" + input.reason(), adminId, now);
                     audit.append(merchantId, "ORDER_FAULT_CANCELLED", "ORDER", id, input.reason(),
                             Map.of("summary", "商家核实故障取消预约", "reviewTaskId", taskId));
-                    return new IdempotencyService.Outcome<>(202, viewReloaded(id));
+                    return new IdempotencyService.Outcome<>(202, current);
                 });
     }
 
@@ -367,32 +361,6 @@ public class OrderServiceImpl implements OrderService {
                             new CancelViews.AdminRefundResult(payment(refund.refund()),
                                     refund.remainingRefundableCent()));
                 });
-    }
-
-    private void refundOrderFee(BookingOrder order) {
-        long amount = order.getBaseAmountCent() == null ? 0 : order.getBaseAmountCent();
-        if (amount > 0) {
-            // 取消收尾用确定性退款键：重复收尾/回调重试不重复退款
-            payments.refundOrderFeeOnce(order.getMerchantId(), order.getUserId(), order.getId(), amount);
-        }
-    }
-
-    /** 撤权/命令均已确认后，同一事务完成已支付订单的取消收尾。 */
-    private void completePendingCancel(BookingOrder order, long userId, LocalDateTime now) {
-        if (reader.pendingOrderOperations(order.getId(), userId) > 0) return;
-        if (orders.settleCancelPendingScoped(order.getId(), order.getMerchantId(), userId, now) != 1) {
-            return;
-        }
-        refundOrderFee(order);
-        reader.releaseCapacity(order.getSlotId(), order.getMerchantId(), order.getStoreId());
-    }
-
-    /** 商家取消的撤权确认收尾。 */
-    private void completePendingAdminCancel(BookingOrder order, LocalDateTime now) {
-        if (reader.pendingOrderOperations(order.getId(), order.getUserId()) > 0) return;
-        if (orders.adminSettleCancelPending(order.getId(), order.getMerchantId(), now) != 1) return;
-        refundOrderFee(order);
-        reader.releaseCapacity(order.getSlotId(), order.getMerchantId(), order.getStoreId());
     }
 
     @Override

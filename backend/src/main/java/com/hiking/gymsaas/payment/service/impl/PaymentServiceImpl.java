@@ -72,15 +72,8 @@ public class PaymentServiceImpl implements PaymentService {
         long amount = Math.min(amountCent, remaining);
         if (amount <= 0) return new RefundResult(null, remaining);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        try {
-            mapper.insertRefund(merchantId, userId, OrderRules.paymentNo(now), orderId, receipt.getId(),
-                    businessKey, amount, now);
-        } catch (DuplicateKeyException ex) {
-            // 并发收尾：另一事务已写入全额退款，读取原流水
-            return new RefundResult(mapper.byBusinessKey(merchantId, businessKey),
-                    PaymentRules.remainingRefundable(receipt.getAmountCent(),
-                            mapper.refundedCent(orderId, merchantId, userId)));
-        }
+        mapper.insertRefund(merchantId, userId, OrderRules.paymentNo(now), orderId, receipt.getId(),
+                businessKey, amount, now);
         return new RefundResult(mapper.byBusinessKey(merchantId, businessKey), remaining - amount);
     }
 }

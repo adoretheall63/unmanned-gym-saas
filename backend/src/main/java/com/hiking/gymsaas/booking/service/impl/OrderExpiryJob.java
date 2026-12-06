@@ -20,6 +20,7 @@ public class OrderExpiryJob {
     public void run() {
         try {
             int cancelled = expiry.expireBatch();
+            expiry.resumeCancellations();
             if (cancelled > 0) LOG.info("Expired unpaid booking orders: {}", cancelled);
         } catch (RuntimeException ex) {
             // 单次扫描失败不终止后续调度；不打印订单/用户敏感信息

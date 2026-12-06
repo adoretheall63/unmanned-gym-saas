@@ -328,9 +328,12 @@ public class DeviceAdminServiceImpl implements DeviceAdminService {
                     if (!"FAILED".equals(old.getStatus())) {
                         throw new BusinessException(ErrorCode.STATE_CONFLICT);
                     }
-                    var device = admin.deviceForMerchant(old.getDeviceId(), old.getMerchantId());
+                    var device = admin.lockDevice(old.getDeviceId(), old.getMerchantId());
                     if (device == null) throw new BusinessException(ErrorCode.NOT_FOUND);
                     LocalDateTime now = admin.lockedNow();
+                    if (!"ACTIVE".equals(device.getStatus()) || !retryTargetCurrent(old, device, now)) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                    }
                     // P1：先以条件更新抢占旧命令（并发重试单一赢家），再创建新命令；两写同事务
                     if (operations.supersede(old.getId()) != 1) {
                         throw new BusinessException(ErrorCode.STATE_CONFLICT);
@@ -350,7 +353,8 @@ public class DeviceAdminServiceImpl implements DeviceAdminService {
                     operation.setStatus("PENDING");
                     operation.setAttempts(0L);
                     operation.setNextAttemptAt(now);
-                    operation.setRequestSummary(old.getRequestSummary());
+                    operation.setRequestSummary(json.valueToTree(Map.of("source", "ADMIN_RETRY",
+                            "provider", device.getProvider(), "originalOperationId", old.getId())));
                     operationWriter.insert(operation);
                     applyMockScenario(operation, device, now);
                     return new IdempotencyService.Outcome<>(202,
@@ -461,6 +465,17 @@ public class DeviceAdminServiceImpl implements DeviceAdminService {
         var device = admin.deviceForMerchant(Ids.parse(deviceId), merchantId);
         if (device == null) throw new BusinessException(ErrorCode.NOT_FOUND);
         return device;
+    }
+
+    private boolean retryTargetCurrent(DeviceOperation old, Device device, LocalDateTime now) {
+        return switch (old.getAction()) {
+            case "OPEN" -> DeviceAdminRules.needsScanCode(device.getDeviceType(), device.getDirection())
+                    && device.getCapabilities() != null && device.getCapabilities().path("remoteOpen").booleanValue()
+                    && admin.eligibleOpen(old, now) == 1;
+            case "SYNC_CREDENTIAL" -> admin.currentCredential(old) == 1;
+            case "LIGHT_ON", "LIGHT_OFF" -> "LIGHT".equals(device.getDeviceType()) && admin.currentLight(old) == 1;
+            default -> false;
+        };
     }
 
     private Device lockDevice(long id) {

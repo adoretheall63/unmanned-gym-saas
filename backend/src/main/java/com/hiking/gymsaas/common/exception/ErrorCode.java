@@ -24,6 +24,7 @@ public enum ErrorCode {
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "不支持的文件类型"),
     // 预约与支付（#10）
     SLOT_UNAVAILABLE(HttpStatus.CONFLICT, "该时段已不可预约"),
+    WALLET_INSUFFICIENT_BALANCE(HttpStatus.CONFLICT, "钱包余额不足"),
     BOOKING_OVERLAP(HttpStatus.CONFLICT, "与本人已有的有效预约时间重叠"),
     PAYMENT_EXPIRED(HttpStatus.CONFLICT, "订单支付时间已截止"),
     MERCHANT_BLOCKED(HttpStatus.FORBIDDEN, "该商家已限制本人预约"),

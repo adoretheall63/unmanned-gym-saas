@@ -21,6 +21,7 @@ import com.hiking.gymsaas.common.page.PageResult;
 import com.hiking.gymsaas.common.security.CurrentIdentity;
 import com.hiking.gymsaas.common.util.Ids;
 import com.hiking.gymsaas.payment.model.entity.PaymentRecord;
+import com.hiking.gymsaas.wallet.service.WalletRules;
 import com.hiking.gymsaas.payment.service.PaymentService;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -249,12 +250,17 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
-    public IdempotencyService.Outcome<OrderViews.OrderConfirmation> mockPayment(String orderId, String key) {
+    public IdempotencyService.Outcome<OrderViews.OrderConfirmation> mockPayment(String orderId, String channel,
+                                                                                String key) {
         long id = Ids.parse(orderId);
         long userId = CurrentIdentity.customer().id();
+        String paymentChannel = channel == null || channel.isBlank() ? "MOCK" : channel;
+        if (!WalletRules.validPaymentChannel(paymentChannel)) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR);
+        }
         return idempotency.execute("confirmMockPayment", "POST",
-                "/api/v1/app/orders/" + id + "/mock-payment", key, Map.of(), OrderViews.OrderConfirmation.class,
-                () -> {
+                "/api/v1/app/orders/" + id + "/mock-payment", key, Map.of("channel", paymentChannel),
+                OrderViews.OrderConfirmation.class, () -> {
                     var probe = orders.selectById(id);
                     if (probe == null || !probe.getUserId().equals(userId)) {
                         throw new BusinessException(ErrorCode.NOT_FOUND);
@@ -279,7 +285,7 @@ public class OrderServiceImpl implements OrderService {
                         }
                         PaymentRecord payment = zero ? null
                                 : payments.recordOrderFee(order.getMerchantId(), userId, id,
-                                        order.getBaseAmountCent());
+                                        order.getBaseAmountCent(), paymentChannel);
                         var reloaded = orders.selectById(id);
                         return new IdempotencyService.Outcome<>(200, new OrderViews.OrderConfirmation(
                                 withStoreNames(List.of(reloaded)).get(0),

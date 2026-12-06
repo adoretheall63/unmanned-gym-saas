@@ -48,6 +48,7 @@ public class OrderController {
     public ApiResponse<OrderViews.OrderConfirmation> mockPayment(@PathVariable String orderId,
             @RequestHeader(value = "Idempotency-Key", required = false) String key,
             @RequestBody(required = false) JsonNode body) {
-        return ApiResponse.ok(orders.mockPayment(orderId, key).data());
+        String channel = body != null && body.hasNonNull("channel") ? body.get("channel").asText() : "MOCK";
+        return ApiResponse.ok(orders.mockPayment(orderId, channel, key).data());
     }
 }

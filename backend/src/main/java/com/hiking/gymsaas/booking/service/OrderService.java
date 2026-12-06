@@ -14,7 +14,8 @@ public interface OrderService {
 
     OrderViews.Order getMine(String orderId);
 
-    IdempotencyService.Outcome<OrderViews.OrderConfirmation> mockPayment(String orderId, String key);
+    IdempotencyService.Outcome<OrderViews.OrderConfirmation> mockPayment(String orderId, String channel,
+                                                                         String key);
 
     /** 6.8 确认卡预约权益：仅 COUNT_CARD/MONTH_CARD，扣次/月卡覆盖后转 RESERVED。 */
     IdempotencyService.Outcome<OrderViews.OrderConfirmation> benefitConfirmation(String orderId, String key);

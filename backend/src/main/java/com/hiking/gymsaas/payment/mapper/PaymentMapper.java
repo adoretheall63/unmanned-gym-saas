@@ -67,4 +67,13 @@ public interface PaymentMapper extends BaseMapper<PaymentRecord> {
                       @Param("paymentNo") String paymentNo, @Param("orderId") long orderId,
                       @Param("businessKey") String businessKey, @Param("amountCent") long amountCent,
                       @Param("completedAt") LocalDateTime completedAt);
+
+    /** §6.4 指定渠道的预约收款：MOCK 或 WALLET；钱包扣款由服务层同事务完成。 */
+    @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, order_id, business_key, kind, channel, "
+            + "amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, #{orderId}, "
+            + "#{businessKey}, 'RECEIPT', #{channel}, #{amountCent}, 'SUCCEEDED', #{completedAt})")
+    int insertReceiptWithChannel(@Param("merchantId") long merchantId, @Param("userId") long userId,
+                                 @Param("paymentNo") String paymentNo, @Param("orderId") long orderId,
+                                 @Param("businessKey") String businessKey, @Param("amountCent") long amountCent,
+                                 @Param("channel") String channel, @Param("completedAt") LocalDateTime completedAt);
 }

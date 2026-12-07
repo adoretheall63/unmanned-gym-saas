@@ -46,6 +46,29 @@ public interface ReviewTaskMapper extends BaseMapper<ReviewTaskEntity> {
     int updateEvidence(@Param("id") long id, @Param("merchantId") long merchantId,
                        @Param("evidence") String evidence, @Param("now") LocalDateTime now);
 
+    /** 14.7：未决/未知撤权与开门命令仍然存在时不得关闭待办。 */
+    @Select("SELECT COUNT(*) FROM device_operation WHERE merchant_id = #{merchantId} "
+            + "AND status IN ('PENDING','RUNNING','UNKNOWN') "
+            + "AND (order_id = #{orderId} OR visit_id = #{visitId} OR "
+            + "(#{orderId} IS NULL AND #{visitId} IS NULL AND user_id = #{userId})) FOR UPDATE")
+    long pendingDependencies(@Param("merchantId") long merchantId, @Param("orderId") Long orderId,
+                             @Param("visitId") Long visitId, @Param("userId") Long userId);
+
+    /** 14.7：卡退款仍在处理中时不得关闭退款待办。 */
+    @Select("SELECT COUNT(*) FROM member_card WHERE merchant_id = #{merchantId} "
+            + "AND id = #{cardId} AND status = 'REFUND_PENDING' FOR UPDATE")
+    long cardRefundPending(@Param("merchantId") long merchantId, @Param("cardId") long cardId);
+
+    /** 14.7：人脸资料删除仍在处理中时不得关闭删除待办。 */
+    @Select("SELECT COUNT(*) FROM face_profile WHERE merchant_id = #{merchantId} "
+            + "AND user_id = #{userId} AND status = 'DELETE_PENDING' FOR UPDATE")
+    long faceDeletePending(@Param("merchantId") long merchantId, @Param("userId") long userId);
+
+    /** 14.7：在场核验类待办在顾客仍 IN_STORE 时不得关闭。 */
+    @Select("SELECT COUNT(*) FROM visit_session WHERE merchant_id = #{merchantId} "
+            + "AND id = #{visitId} AND status = 'IN_STORE' FOR UPDATE")
+    long visitInStore(@Param("merchantId") long merchantId, @Param("visitId") long visitId);
+
     @Select("SELECT id, merchant_id, store_id, device_id, processing_status FROM device_event "
             + "WHERE id = #{eventId}")
     Map<String, Object> event(long eventId);

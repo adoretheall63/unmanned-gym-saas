@@ -18,6 +18,7 @@ class VisitRulesTest {
         assertEquals(1, VisitRules.overtimeMinutes(END, END.plusSeconds(59)));
         // 恰好整分钟仍算 1 分钟，超过 1 秒进入第 2 分钟
         assertEquals(1, VisitRules.overtimeMinutes(END, END.plusSeconds(60)));
+        assertEquals(2, VisitRules.overtimeMinutes(END, END.plusSeconds(60).plusNanos(1_000_000)));
         assertEquals(2, VisitRules.overtimeMinutes(END, END.plusSeconds(61)));
         assertEquals(3, VisitRules.overtimeMinutes(END, END.plusMinutes(3)));
         assertEquals(0, VisitRules.overtimeMinutes(null, END));

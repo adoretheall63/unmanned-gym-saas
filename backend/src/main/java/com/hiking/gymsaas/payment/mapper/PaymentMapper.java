@@ -9,7 +9,7 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
-/** 顾客侧现金流水：显式忽略租户改写，business_key 唯一防重复收费。 */
+/** 顾客侧现金流水：显式忽略租户改写，business_key 唯一防重复收费/退款。 */
 @Mapper
 @InterceptorIgnore(tenantLine = "true")
 public interface PaymentMapper extends BaseMapper<PaymentRecord> {
@@ -25,14 +25,13 @@ public interface PaymentMapper extends BaseMapper<PaymentRecord> {
     @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, visit_id, refund_of_id, business_key, "
             + "kind, channel, amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, "
             + "#{visitId}, #{refundOfId}, #{businessKey}, 'REFUND', 'MOCK', #{amountCent}, 'SUCCEEDED', #{completedAt})")
-    int insertRefund(@Param("merchantId") long merchantId, @Param("userId") long userId,
+    int insertOvertimeRefund(@Param("merchantId") long merchantId, @Param("userId") long userId,
                      @Param("paymentNo") String paymentNo, @Param("visitId") long visitId,
                      @Param("refundOfId") long refundOfId, @Param("businessKey") String businessKey,
                      @Param("amountCent") long amountCent, @Param("completedAt") LocalDateTime completedAt);
 
-    @Select("SELECT COALESCE(SUM(amount_cent),0) FROM payment_record WHERE refund_of_id = #{originalId} "
-            + "AND kind = 'REFUND' AND status = 'SUCCEEDED'")
-    long refundedForOriginal(long originalId);
+    @Select("SELECT * FROM payment_record WHERE id=#{id} AND merchant_id=#{merchantId} AND visit_id=#{visitId} FOR UPDATE")
+    PaymentRecord lockOvertimeReceipt(long id,long merchantId,long visitId);
     /** 9.2 超时补缴收款（visit_id 归属），业务键含结算版本防重复收费。 */
     /** 7.6 购卡收款（member_card_id 归属）。 */
     @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, member_card_id, business_key, kind, channel, "
@@ -60,20 +59,50 @@ public interface PaymentMapper extends BaseMapper<PaymentRecord> {
                               @Param("paymentNo") String paymentNo, @Param("visitId") long visitId,
                               @Param("businessKey") String businessKey, @Param("amountCent") long amountCent,
                               @Param("completedAt") LocalDateTime completedAt);
-    @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, order_id, business_key, kind, channel, "
-            + "amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, #{orderId}, "
-            + "#{businessKey}, 'RECEIPT', 'MOCK', #{amountCent}, 'SUCCEEDED', #{completedAt})")
-    int insertReceipt(@Param("merchantId") long merchantId, @Param("userId") long userId,
-                      @Param("paymentNo") String paymentNo, @Param("orderId") long orderId,
-                      @Param("businessKey") String businessKey, @Param("amountCent") long amountCent,
-                      @Param("completedAt") LocalDateTime completedAt);
+    /** 锁原成功收款：退款占额计算与写入在同一行锁内串行。 */
+    @Select("SELECT * FROM payment_record WHERE order_id = #{orderId} AND merchant_id = #{merchantId} "
+            + "AND user_id = #{userId} AND kind = 'RECEIPT' AND status = 'SUCCEEDED' ORDER BY id LIMIT 1 "
+            + "FOR UPDATE")
+    PaymentRecord lockReceipt(@Param("orderId") long orderId, @Param("merchantId") long merchantId,
+                              @Param("userId") long userId);
 
-    /** §6.4 指定渠道的预约收款：MOCK 或 WALLET；钱包扣款由服务层同事务完成。 */
+    /** 已退 + 在途退款总额（Q074：退款不超过原款扣除已退后的余额）。 */
+    @Select("SELECT COALESCE(SUM(amount_cent),0) FROM payment_record WHERE order_id = #{orderId} "
+            + "AND merchant_id = #{merchantId} AND user_id = #{userId} AND kind = 'REFUND' "
+            + "AND status IN ('PENDING','SUCCEEDED')")
+    long refundedCent(@Param("orderId") long orderId, @Param("merchantId") long merchantId,
+                      @Param("userId") long userId);
+
+    @Select("SELECT * FROM payment_record WHERE merchant_id=#{merchant} AND user_id=#{user} AND order_id=#{orderId} AND kind='RECEIPT' AND status='SUCCEEDED' ORDER BY id FOR UPDATE")
+    java.util.List<PaymentRecord> receipts(long merchant,long user,long orderId);
+
+    @Select("SELECT amount_cent FROM payment_record WHERE refund_of_id=#{id} AND status IN ('PENDING','SUCCEEDED') ORDER BY id FOR UPDATE")
+    java.util.List<Long> refunds(long id);
+
+    @org.apache.ibatis.annotations.Update("UPDATE wallet_account SET balance_cent=balance_cent+#{delta} WHERE user_id=#{user} AND balance_cent+#{delta}>=0")
+    int changeBalance(long user,long delta);
+
+    @Insert("""
+        INSERT INTO wallet_ledger(user_id,kind,delta_cent,balance_after_cent,payment_record_id,order_id,business_key)
+        SELECT p.user_id,IF(p.kind='RECEIPT','BOOKING_DEBIT','BOOKING_REFUND'),#{delta},a.balance_cent,p.id,p.order_id,p.business_key
+        FROM payment_record p JOIN wallet_account a ON a.user_id=p.user_id WHERE p.id=#{id} AND p.channel='WALLET'
+        """)
+    int postLedger(long id,long delta);
+
+    @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, order_id, refund_of_id, business_key, "
+            + "kind, channel, amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, "
+            + "#{orderId}, #{refundOfId}, #{businessKey}, 'REFUND', #{channel}, #{amountCent}, 'SUCCEEDED', "
+            + "#{completedAt})")
+    int insertRefund(@Param("channel") String channel,@Param("merchantId") long merchantId, @Param("userId") long userId,
+                     @Param("paymentNo") String paymentNo, @Param("orderId") long orderId,
+                     @Param("refundOfId") long refundOfId, @Param("businessKey") String businessKey,
+                     @Param("amountCent") long amountCent, @Param("completedAt") LocalDateTime completedAt);
+
     @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, order_id, business_key, kind, channel, "
             + "amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, #{orderId}, "
             + "#{businessKey}, 'RECEIPT', #{channel}, #{amountCent}, 'SUCCEEDED', #{completedAt})")
-    int insertReceiptWithChannel(@Param("merchantId") long merchantId, @Param("userId") long userId,
-                                 @Param("paymentNo") String paymentNo, @Param("orderId") long orderId,
-                                 @Param("businessKey") String businessKey, @Param("amountCent") long amountCent,
-                                 @Param("channel") String channel, @Param("completedAt") LocalDateTime completedAt);
+    int insertReceipt(@Param("channel") String channel,@Param("merchantId") long merchantId, @Param("userId") long userId,
+                      @Param("paymentNo") String paymentNo, @Param("orderId") long orderId,
+                      @Param("businessKey") String businessKey, @Param("amountCent") long amountCent,
+                      @Param("completedAt") LocalDateTime completedAt);
 }

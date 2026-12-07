@@ -46,7 +46,7 @@ public final class OrderRules {
 
     /** 订单规则快照：门店名称与计费口径在下单时固化，后续改价不影响既有订单。 */
     public static java.util.Map<String, Object> ruleSnapshot(Store store, String merchantName) {
-        return new java.util.LinkedHashMap<>(java.util.Map.of(
+        var snapshot = new java.util.LinkedHashMap<String,Object>(java.util.Map.of(
                 "version", "v1.0",
                 "slotMinutes", 60,
                 "entryGraceMinutes", 0,
@@ -57,6 +57,8 @@ public final class OrderRules {
                 "timezone", "Asia/Shanghai",
                 "merchantName", merchantName,
                 "storeName", store.getName()));
+        snapshot.put("basePricingMode","ACTUAL_MINUTE_V1");
+        return snapshot;
     }
 
     public static long baseAmount(Store store) {
@@ -70,5 +72,22 @@ public final class OrderRules {
     /** 未支付过期判定：截止时刻及之后都算过期。 */
     public static boolean expired(LocalDateTime nowUtc, LocalDateTime payDeadline) {
         return payDeadline == null || !nowUtc.isBefore(payDeadline);
+    }
+    /** 取消资格（Q068–Q070）：由申请被接受时的状态和时间判断，后续处理耗时不改变资格。 */
+    public enum CancelMode { UNPAID_CANCEL, PAID_CANCEL, ALREADY_CANCELLED, ALREADY_CANCEL_PENDING, NOT_CANCELLABLE }
+
+    public static CancelMode cancelMode(String status, LocalDateTime startAt, LocalDateTime nowUtc) {
+        if ("CANCELLED".equals(status)) return CancelMode.ALREADY_CANCELLED;
+        if ("CANCEL_PENDING".equals(status)) return CancelMode.ALREADY_CANCEL_PENDING;
+        if ("PENDING_PAYMENT".equals(status)) return CancelMode.UNPAID_CANCEL;
+        if ("RESERVED".equals(status)) {
+            return startAt != null && startAt.isAfter(nowUtc) ? CancelMode.PAID_CANCEL : CancelMode.NOT_CANCELLABLE;
+        }
+        return CancelMode.NOT_CANCELLABLE;
+    }
+
+    /** 已实际使用/已结束的订单不能按"未使用"取消（Q073），应走账单复核赔付。 */
+    public static boolean alreadyUsed(String status) {
+        return java.util.List.of("IN_USE", "FINISHED", "NO_SHOW", "NO_SHOW_PENDING").contains(status);
     }
 }

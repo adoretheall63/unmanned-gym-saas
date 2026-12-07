@@ -20,7 +20,12 @@ public final class VisitViews {
                              OffsetDateTime entryAt, OffsetDateTime exitAt, OffsetDateTime authorizedEndAt,
                              long overtimeMinutes, long overtimePriceCent, long overtimeCapCent,
                              long overtimeAmountCent, long adjustmentCent, long totalDueCent, long paidCent,
-                             long remainingCent, long refundDueCent, long basePaidCent, boolean reviewRequired) { }
+                             long remainingCent, long refundDueCent, long basePaidCent, boolean reviewRequired,
+                             String basePricingMode,OffsetDateTime baseQuoteAt,long baseBilledMinutes,
+                             long baseUsageCent,long refundCent,long baseRefundedCent,String baseRefundStatus,
+                             List<BaseCharge> baseOrderCharges) { }
+
+    public record BaseCharge(long orderId,long elapsedMs,long billedMinutes,long prepaidCent,long usageCent,long refundCent) { }
 
     public record FinishResult(Visit visit, Settlement settlement) { }
 

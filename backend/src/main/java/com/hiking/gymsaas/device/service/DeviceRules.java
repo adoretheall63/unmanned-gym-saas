@@ -6,17 +6,22 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * 门禁规则纯函数（Q049–Q059）：
- * 开门窗口 = 预约开始前 30 分钟（凭证下发窗口）到预约结束；
+ * 开门窗口 = 预约开始前 5 分钟（还需有效授权）到预约结束；
  * 本人确认入场必须"可靠执行成功 + 订单仍有效 + 门店允许入场 + 成功结果 5 分钟内"；
  * UNKNOWN 不等于失败，不允许自动重试；FAILED 在窗口内可安全重试。
  */
 public final class DeviceRules {
-    public static final int EARLY_OPEN_MINUTES = 30;
+    public static final int EARLY_OPEN_MINUTES = 5;
     public static final int CONFIRM_WINDOW_MINUTES = 5;
     private static final DateTimeFormatter OPERATION_STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final char[] ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".toCharArray();
 
     private DeviceRules() { }
+
+    public static boolean supportsRemoteOpen(com.fasterxml.jackson.databind.JsonNode capabilities) {
+        return capabilities != null && capabilities.path("remoteOpen").isBoolean()
+                && capabilities.path("remoteOpen").booleanValue();
+    }
 
     public static boolean openWindow(LocalDateTime nowUtc, LocalDateTime startAt, LocalDateTime endAt) {
         if (startAt == null || endAt == null) return false;
@@ -32,7 +37,7 @@ public final class DeviceRules {
                                           boolean admissionAllowed, LocalDateTime nowUtc) {
         if (!"SUCCEEDED".equals(operationStatus) || executedAt == null) return false;
         if (!"RESERVED".equals(orderStatus) || !admissionAllowed) return false;
-        if (!nowUtc.isBefore(orderEndAt) || nowUtc.isBefore(orderStartAt.minusMinutes(EARLY_OPEN_MINUTES))) {
+        if (nowUtc.isBefore(executedAt) || !openWindow(nowUtc,orderStartAt,orderEndAt)) {
             return false;
         }
         return nowUtc.isBefore(executedAt.plusMinutes(CONFIRM_WINDOW_MINUTES));

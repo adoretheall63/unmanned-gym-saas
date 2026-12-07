@@ -15,6 +15,8 @@ GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`visit_order` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`visit_settlement` TO 'gym_app';
 GRANT SELECT, INSERT ON `gym_saas`.`settlement_revision` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`payment_record` TO 'gym_app';
+GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`wallet_account` TO 'gym_app';
+GRANT SELECT, INSERT ON `gym_saas`.`wallet_ledger` TO 'gym_app';
 GRANT SELECT, INSERT ON `gym_saas`.`card_ledger` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`device` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`device_person` TO 'gym_app';
@@ -27,6 +29,4 @@ GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`review_task` TO 'gym_app';
 GRANT SELECT, INSERT ON `gym_saas`.`credit_event` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`api_request` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`face_profile` TO 'gym_app';
-GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`wallet_account` TO 'gym_app';
-GRANT SELECT, INSERT ON `gym_saas`.`wallet_ledger` TO 'gym_app';
 -- 管理员另行将此角色绑定专用应用用户并设置默认角色；勿再赋予库级UPDATE/DELETE或其他高权限角色。

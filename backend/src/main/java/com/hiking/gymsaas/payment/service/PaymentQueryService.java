@@ -6,7 +6,7 @@ import com.hiking.gymsaas.payment.model.vo.PaymentViews;
 
 /** §9.4–§9.7 本人/后台收退款流水查询。 */
 public interface PaymentQueryService {
-    PageResult<PaymentViews.Payment> listMine(PageQuery query, String kind);
+    PageResult<PaymentViews.Payment> listMine(PageQuery query, String merchantId, String kind);
 
     PaymentViews.Payment mine(String paymentId);
 

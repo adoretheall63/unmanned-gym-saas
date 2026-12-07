@@ -1,6 +1,7 @@
 package com.hiking.gymsaas.visit.controller;
 
 import com.hiking.gymsaas.common.page.PageQuery;
+import com.hiking.gymsaas.common.idempotency.IdempotencyService;
 import com.hiking.gymsaas.common.page.PageResult;
 import com.hiking.gymsaas.common.web.ApiResponse;
 import com.hiking.gymsaas.visit.model.dto.SettlementRequests;
@@ -19,7 +20,12 @@ import org.springframework.web.bind.annotation.*;
 public class AdminSettlementController {
     private final SettlementService settlements;
 
-    public AdminSettlementController(SettlementService settlements) { this.settlements = settlements; }
+    private final IdempotencyService idempotency;
+
+    public AdminSettlementController(SettlementService settlements, IdempotencyService idempotency) {
+        this.settlements = settlements;
+        this.idempotency = idempotency;
+    }
 
     @GetMapping("/{visitId}/settlement")
     @PreAuthorize("hasRole('ADMIN') or hasAuthority('ORDER_READ')")
@@ -37,14 +43,22 @@ public class AdminSettlementController {
     @PostMapping("/{visitId}/settlement/adjustments")
     @PreAuthorize("hasRole('ADMIN')")
     public ApiResponse<VisitViews.Settlement> adjust(@PathVariable String visitId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
             @Valid @RequestBody SettlementRequests.Adjustment input) {
-        return ApiResponse.ok(settlements.adjust(visitId, input));
+        return ApiResponse.ok(idempotency.execute("adjustSettlement", "POST",
+                "/api/v1/admin/visits/" + visitId + "/settlement/adjustments", key, input,
+                VisitViews.Settlement.class, () -> new IdempotencyService.Outcome<>(200,
+                        settlements.adjust(visitId, input))).data());
     }
 
     @PostMapping("/{visitId}/settlement/refunds")
     @PreAuthorize("hasRole('ADMIN')")
     public ApiResponse<SettlementViews.RefundResult> refund(@PathVariable String visitId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
             @Valid @RequestBody SettlementRequests.Refund input) {
-        return ApiResponse.ok(settlements.refund(visitId, input));
+        return ApiResponse.ok(idempotency.execute("refundSettlement", "POST",
+                "/api/v1/admin/visits/" + visitId + "/settlement/refunds", key, input,
+                SettlementViews.RefundResult.class, () -> new IdempotencyService.Outcome<>(200,
+                        settlements.refund(visitId, input))).data());
     }
 }

@@ -20,8 +20,9 @@ public class PaymentController {
 
     @GetMapping
     public ApiResponse<PageResult<PaymentViews.Payment>> list(@Valid PageQuery page,
+                                                              @RequestParam(required = false) String merchantId,
                                                               @RequestParam(required = false) String kind) {
-        return ApiResponse.ok(payments.listMine(page, kind));
+        return ApiResponse.ok(payments.listMine(page, merchantId, kind));
     }
 
     @GetMapping("/{paymentId}")

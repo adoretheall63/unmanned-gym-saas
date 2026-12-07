@@ -13,7 +13,8 @@ public final class AccessViews {
     public record Operation(String id, String operationNo, String deviceId, String orderId, String action,
                             String status, String provider, OffsetDateTime acceptedAt,
                             OffsetDateTime executedAt, OffsetDateTime receivedAt, String errorCode, String message,
-                            boolean canConfirmEntry, OffsetDateTime confirmEntryExpiresAt, boolean retryAllowed) { }
+                            boolean canConfirmEntry, OffsetDateTime confirmEntryExpiresAt, boolean retryAllowed,
+                            String visitId, OffsetDateTime visitStartedAt, String autoEntryState) { }
 
     public record OrderAccess(String orderId, OffsetDateTime authorizedEndAt, List<Credential> credentials,
                               boolean canRequestOpen, String unavailableReason) { }

@@ -200,6 +200,15 @@ public class CustomerServiceImpl implements CustomerService {
                             || (task.getUserId() != null && !task.getUserId().equals(original.getUserId()))) {
                         throw new BusinessException(ErrorCode.STATE_CONFLICT);
                     }
+                    var order = orders.lockOrderScoped(original.getOrderId(), merchantId, original.getUserId());
+                    if (order == null || "NO_SHOW".equals(order.getStatus())) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                    }
+                    if (task.getOrderId() != null ? !task.getOrderId().equals(order.getId())
+                            : task.getVisitId() == null || creditEvents.visitContainsOrder(task.getVisitId(),
+                                    order.getId(), merchantId, original.getUserId()) == 0) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                    }
                     var reversal = new CreditEvent();
                     reversal.setMerchantId(merchantId);
                     reversal.setUserId(original.getUserId());
@@ -211,6 +220,17 @@ public class CustomerServiceImpl implements CustomerService {
                     reversal.setOccurredAt(now);
                     creditEvents.insert(reversal);
                     relations.addCredit(merchantId, original.getUserId(), reversal.getScoreDelta());
+                    // Q077：冲正后必须按最近 30 天有效爽约次数重算预约限制，而不是只改分数
+                    long recentNoShows = relations.effectiveNoShowPenalties(merchantId, original.getUserId(),
+                            now.minusDays(30));
+                    var relation = relations.relation(merchantId, original.getUserId());
+                    LocalDateTime until = CustomerRules.restrictionAfterReversal(recentNoShows, now,
+                            relation == null ? null : relation.getBookingRestrictedUntil());
+                    if (until == null) {
+                        relations.releaseRestriction(merchantId, original.getUserId());
+                    } else {
+                        relations.applyRestriction(merchantId, original.getUserId(), until);
+                    }
                     return new IdempotencyService.Outcome<>(200, creditView(reversal));
                 });
     }

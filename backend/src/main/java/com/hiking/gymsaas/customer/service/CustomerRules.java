@@ -32,4 +32,15 @@ public final class CustomerRules {
     public static long outstanding(int overtimeAmountCent, int adjustmentCent, int paidCent) {
         return Math.max(0, (long) overtimeAmountCent + adjustmentCent - paidCent);
     }
+
+    /**
+     * Q077：最近 30 天有效爽约达 3 次才限制新预约 7 天；冲正后不足 3 次必须重新计算并解除限制。
+     * 仍达标时保留更晚的已有截止时间，避免冲正制造提前解除。
+     */
+    public static LocalDateTime restrictionAfterReversal(long recentNoShows, LocalDateTime nowUtc,
+                                                          LocalDateTime currentUntil) {
+        if (recentNoShows < 3) return null;
+        LocalDateTime policyUntil = nowUtc.plusDays(7);
+        return currentUntil != null && currentUntil.isAfter(policyUntil) ? currentUntil : policyUntil;
+    }
 }

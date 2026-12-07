@@ -143,9 +143,8 @@ public class CustomerServiceImpl implements CustomerService {
                 .eq(VisitSession::getMerchantId, merchantId)
                 .eq(VisitSession::getUserId, user)
                 .orderByDesc(VisitSession::getEntryAt, VisitSession::getId));
-        LocalDateTime now = relations.lockedNow();
         return new PageResult<>(page.getCurrent(), page.getSize(), page.getTotal(),
-                page.getRecords().stream().map(visit -> visitView(visit, now)).toList());
+                page.getRecords().stream().map(this::visitView).toList());
     }
 
     // ---------- 5.8 黑名单 ----------
@@ -308,9 +307,8 @@ public class CustomerServiceImpl implements CustomerService {
                 order.getMemberCardId() == null ? null : order.getMemberCardId().toString());
     }
 
-    private VisitViews.Visit visitView(VisitSession visit, LocalDateTime now) {
-        LocalDateTime cutoff = visit.getExitAt() == null ? now : visit.getExitAt();
-        List<String> used = new ArrayList<>(visits.usedOrderIds(visit.getUserId(), visit.getStoreId(), cutoff)
+    private VisitViews.Visit visitView(VisitSession visit) {
+        List<String> used = new ArrayList<>(visits.usedOrderIds(visit.getId())
                 .stream().map(String::valueOf).toList());
         if (visit.getLastOrderId() != null && !used.contains(visit.getLastOrderId().toString())) {
             used.add(visit.getLastOrderId().toString());

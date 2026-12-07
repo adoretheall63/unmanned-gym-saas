@@ -156,7 +156,7 @@ public class FacilityServiceImpl implements FacilityService {
         if (!"MOCK".equals(device.getProvider())) return;
         String status = FacilityRules.mockStatus(device.getMockScenario());
         if ("SUCCEEDED".equals(status)) {
-            operations.markSucceeded(operation.getId(), now, "{\"mock\":\"SUCCESS\"}");
+            operations.markSucceeded(operation.getId(), now, now, "{\"mock\":\"SUCCESS\"}");
         } else if ("FAILED".equals(status)) {
             operations.markFailed(operation.getId(), now, "MOCK_FAILURE", "模拟设备执行失败",
                     "{\"mock\":\"FAILURE\"}");

@@ -535,7 +535,7 @@ public class DeviceAdminServiceImpl implements DeviceAdminService {
         if (!"MOCK".equals(device.getProvider())) return;
         String mock = device.getMockScenario() == null ? "SUCCESS" : device.getMockScenario();
         if ("SUCCESS".equals(mock)) {
-            operationWriter.markSucceeded(operation.getId(), now, "{\"mock\":\"SUCCESS\"}");
+            operationWriter.markSucceeded(operation.getId(), now, now, "{\"mock\":\"SUCCESS\"}");
         } else if ("FAILURE".equals(mock)) {
             operationWriter.markFailed(operation.getId(), now, "MOCK_FAILURE", "模拟设备执行失败",
                     "{\"mock\":\"FAILURE\"}");

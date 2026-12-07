@@ -33,6 +33,25 @@ public interface PaymentMapper extends BaseMapper<PaymentRecord> {
     @Select("SELECT * FROM payment_record WHERE id=#{id} AND merchant_id=#{merchantId} AND visit_id=#{visitId} FOR UPDATE")
     PaymentRecord lockOvertimeReceipt(long id,long merchantId,long visitId);
     /** 9.2 超时补缴收款（visit_id 归属），业务键含结算版本防重复收费。 */
+    /** 7.6 购卡收款（member_card_id 归属）。 */
+    @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, member_card_id, business_key, kind, channel, "
+            + "amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, #{memberCardId}, "
+            + "#{businessKey}, 'RECEIPT', 'MOCK', #{amountCent}, 'SUCCEEDED', #{completedAt})")
+    int insertCardReceipt(@Param("merchantId") long merchantId, @Param("userId") long userId,
+                          @Param("paymentNo") String paymentNo, @Param("memberCardId") long memberCardId,
+                          @Param("businessKey") String businessKey, @Param("amountCent") long amountCent,
+                          @Param("completedAt") java.time.LocalDateTime completedAt);
+
+    /** 7.9 退卡退款（refund_of_id 绑定原购卡收款）。 */
+    @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, member_card_id, refund_of_id, business_key, "
+            + "kind, channel, amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, "
+            + "#{memberCardId}, #{refundOfId}, #{businessKey}, 'REFUND', 'MOCK', #{amountCent}, 'SUCCEEDED', "
+            + "#{completedAt})")
+    int insertCardRefund(@Param("merchantId") long merchantId, @Param("userId") long userId,
+                         @Param("paymentNo") String paymentNo, @Param("memberCardId") long memberCardId,
+                         @Param("refundOfId") long refundOfId, @Param("businessKey") String businessKey,
+                         @Param("amountCent") long amountCent,
+                         @Param("completedAt") java.time.LocalDateTime completedAt);
     @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, visit_id, business_key, kind, channel, "
             + "amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, #{visitId}, "
             + "#{businessKey}, 'RECEIPT', 'MOCK', #{amountCent}, 'SUCCEEDED', #{completedAt})")

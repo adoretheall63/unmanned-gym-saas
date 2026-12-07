@@ -37,12 +37,12 @@ public class PaidCancellation {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
         }
         order.setCancelReason(reason);
-        refreshTargets(order);
+        refreshTargets(order,"ORDER_CANCELLATION");
         finish(order);
     }
 
     public void observe(BookingOrder order) {
-        refreshTargets(order);
+        refreshTargets(order,"ORDER_CANCELLATION");
         targets.confirmMock(order.getId());
         targets.recordMockFailure(order.getId());
         if (waiting(order)) {
@@ -52,12 +52,12 @@ public class PaidCancellation {
         }
     }
 
-    private void refreshTargets(BookingOrder order) {
+    public void refreshTargets(BookingOrder order,String source) {
         for (long credential : targets.affected(order)) {
             targets.advance(credential);
             targets.rebuild(credential);
             targets.supersedeUnsent(credential);
-            if (targets.neverGranted(credential) == 0 && targets.enqueue(credential, order.getId()) != 1) {
+            if (targets.neverGranted(credential) == 0 && targets.enqueue(credential, order.getId(),source) != 1) {
                 throw new BusinessException(ErrorCode.STATE_CONFLICT);
             }
         }

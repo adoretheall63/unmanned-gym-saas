@@ -35,19 +35,35 @@ public interface PaymentMapper extends BaseMapper<PaymentRecord> {
     long refundedCent(@Param("orderId") long orderId, @Param("merchantId") long merchantId,
                       @Param("userId") long userId);
 
+    @Select("SELECT * FROM payment_record WHERE merchant_id=#{merchant} AND user_id=#{user} AND order_id=#{orderId} AND kind='RECEIPT' AND status='SUCCEEDED' ORDER BY id FOR UPDATE")
+    java.util.List<PaymentRecord> receipts(long merchant,long user,long orderId);
+
+    @Select("SELECT amount_cent FROM payment_record WHERE refund_of_id=#{id} AND status IN ('PENDING','SUCCEEDED') ORDER BY id FOR UPDATE")
+    java.util.List<Long> refunds(long id);
+
+    @org.apache.ibatis.annotations.Update("UPDATE wallet_account SET balance_cent=balance_cent+#{delta} WHERE user_id=#{user} AND balance_cent+#{delta}>=0")
+    int changeBalance(long user,long delta);
+
+    @Insert("""
+        INSERT INTO wallet_ledger(user_id,kind,delta_cent,balance_after_cent,payment_record_id,order_id,business_key)
+        SELECT p.user_id,IF(p.kind='RECEIPT','BOOKING_DEBIT','BOOKING_REFUND'),#{delta},a.balance_cent,p.id,p.order_id,p.business_key
+        FROM payment_record p JOIN wallet_account a ON a.user_id=p.user_id WHERE p.id=#{id} AND p.channel='WALLET'
+        """)
+    int postLedger(long id,long delta);
+
     @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, order_id, refund_of_id, business_key, "
             + "kind, channel, amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, "
-            + "#{orderId}, #{refundOfId}, #{businessKey}, 'REFUND', 'MOCK', #{amountCent}, 'SUCCEEDED', "
+            + "#{orderId}, #{refundOfId}, #{businessKey}, 'REFUND', #{channel}, #{amountCent}, 'SUCCEEDED', "
             + "#{completedAt})")
-    int insertRefund(@Param("merchantId") long merchantId, @Param("userId") long userId,
+    int insertRefund(@Param("channel") String channel,@Param("merchantId") long merchantId, @Param("userId") long userId,
                      @Param("paymentNo") String paymentNo, @Param("orderId") long orderId,
                      @Param("refundOfId") long refundOfId, @Param("businessKey") String businessKey,
                      @Param("amountCent") long amountCent, @Param("completedAt") LocalDateTime completedAt);
 
     @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, order_id, business_key, kind, channel, "
             + "amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, #{orderId}, "
-            + "#{businessKey}, 'RECEIPT', 'MOCK', #{amountCent}, 'SUCCEEDED', #{completedAt})")
-    int insertReceipt(@Param("merchantId") long merchantId, @Param("userId") long userId,
+            + "#{businessKey}, 'RECEIPT', #{channel}, #{amountCent}, 'SUCCEEDED', #{completedAt})")
+    int insertReceipt(@Param("channel") String channel,@Param("merchantId") long merchantId, @Param("userId") long userId,
                       @Param("paymentNo") String paymentNo, @Param("orderId") long orderId,
                       @Param("businessKey") String businessKey, @Param("amountCent") long amountCent,
                       @Param("completedAt") LocalDateTime completedAt);

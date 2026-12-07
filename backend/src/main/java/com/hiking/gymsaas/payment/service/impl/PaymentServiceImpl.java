@@ -27,21 +27,60 @@ public class PaymentServiceImpl implements PaymentService {
     public PaymentServiceImpl(PaymentMapper mapper) { this.mapper = mapper; }
 
     @Override
-    public PaymentRecord recordOrderFee(long merchantId, long userId, long orderId, long amountCent) {
+    public PaymentRecord recordOrderFee(long merchantId, long userId, long orderId, long amountCent,String channel) {
         if (amountCent <= 0) return null;
         String businessKey = "ORDER_FEE:" + orderId;
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         try {
-            mapper.insertReceipt(merchantId, userId, OrderRules.paymentNo(now), orderId, businessKey, amountCent, now);
+            mapper.insertReceipt(channel,merchantId, userId, OrderRules.paymentNo(now), orderId, businessKey, amountCent, now);
         } catch (DuplicateKeyException ex) {
             // 并发/重放：同一收费项已成功，读取原流水
             return mapper.byBusinessKey(merchantId, businessKey);
         }
-        return mapper.byBusinessKey(merchantId, businessKey);
+        var receipt = mapper.byBusinessKey(merchantId, businessKey);
+        postWallet(receipt, -amountCent);
+        return receipt;
     }
 
     @Override
     public PaymentRecord orderReceipt(long orderId) { return mapper.orderReceipt(orderId); }
+
+    private void postWallet(PaymentRecord payment,long delta) {
+        if (!"WALLET".equals(payment.getChannel())) return;
+        if (mapper.changeBalance(payment.getUserId(),delta)!=1) {
+            throw new BusinessException(delta<0 ? ErrorCode.WALLET_INSUFFICIENT_BALANCE : ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        if (mapper.postLedger(payment.getId(),delta)!=1) throw new IllegalStateException("Missing wallet posting");
+    }
+
+    @Override
+    public boolean planBaseRefunds(long merchant,long user,long visit,java.util.Map<Long,Long> refunds,java.util.Map<Long,Long> prepaid) {
+        var allocations = new java.util.LinkedHashMap<PaymentRecord,Long>();
+        for (var entry : refunds.entrySet()) {
+            long order=entry.getKey();
+            long outstanding=entry.getValue();
+            var receipts=mapper.receipts(merchant,user,order);
+            if (receipts.stream().mapToLong(PaymentRecord::getAmountCent).sum()!=prepaid.get(order)) return false;
+            for (var receipt : receipts) {
+                long remaining=receipt.getAmountCent()-mapper.refunds(receipt.getId()).stream().mapToLong(Long::longValue).sum();
+                if (remaining<0) return false;
+                long share=Math.min(remaining,outstanding);
+                if (share>0) allocations.put(receipt,share);
+                outstanding-=share;
+            }
+            if (outstanding!=0) return false;
+        }
+        var now=LocalDateTime.now(ZoneOffset.UTC);
+        for (var entry : allocations.entrySet()) {
+            var receipt=entry.getKey();
+            long amount=entry.getValue();
+            String key="BASE_MINUTE_REFUND:"+visit+":"+receipt.getOrderId()+":"+receipt.getId();
+            mapper.insertRefund(receipt.getChannel(),merchant,user,OrderRules.paymentNo(now),receipt.getOrderId(),
+                    receipt.getId(),key,amount,now);
+            postWallet(mapper.byBusinessKey(merchant,key),amount);
+        }
+        return true;
+    }
 
     @Override
     public RefundResult refundOrderFee(long merchantId, long userId, long orderId, long amountCent) {
@@ -56,8 +95,10 @@ public class PaymentServiceImpl implements PaymentService {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         String paymentNo = OrderRules.paymentNo(now);
         String businessKey = "ORDER_REFUND:" + orderId + ":" + paymentNo;
-        mapper.insertRefund(merchantId, userId, paymentNo, orderId, receipt.getId(), businessKey, amountCent, now);
-        return new RefundResult(mapper.byBusinessKey(merchantId, businessKey), remaining - amountCent);
+        mapper.insertRefund(receipt.getChannel(),merchantId, userId, paymentNo, orderId, receipt.getId(), businessKey, amountCent, now);
+        var refund=mapper.byBusinessKey(merchantId,businessKey);
+        postWallet(refund,amountCent);
+        return new RefundResult(refund, remaining - amountCent);
     }
 
     @Override
@@ -72,8 +113,10 @@ public class PaymentServiceImpl implements PaymentService {
         long amount = Math.min(amountCent, remaining);
         if (amount <= 0) return new RefundResult(null, remaining);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        mapper.insertRefund(merchantId, userId, OrderRules.paymentNo(now), orderId, receipt.getId(),
+        mapper.insertRefund(receipt.getChannel(),merchantId, userId, OrderRules.paymentNo(now), orderId, receipt.getId(),
                 businessKey, amount, now);
-        return new RefundResult(mapper.byBusinessKey(merchantId, businessKey), remaining - amount);
+        var refund=mapper.byBusinessKey(merchantId,businessKey);
+        postWallet(refund,amount);
+        return new RefundResult(refund, remaining - amount);
     }
 }

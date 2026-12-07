@@ -44,7 +44,11 @@ public class OrderController {
     public ApiResponse<OrderViews.OrderConfirmation> mockPayment(@PathVariable String orderId,
             @RequestHeader(value = "Idempotency-Key", required = false) String key,
             @RequestBody(required = false) JsonNode body) {
-        return ApiResponse.ok(orders.mockPayment(orderId, key).data());
+        if (body != null && (!body.isObject() || body.size() > (body.has("channel") ? 1 : 0))) {
+            throw new com.hiking.gymsaas.common.exception.BusinessException(com.hiking.gymsaas.common.exception.ErrorCode.VALIDATION_ERROR);
+        }
+        String channel = body == null || !body.has("channel") ? "MOCK" : body.get("channel").asText();
+        return ApiResponse.ok(orders.mockPayment(orderId, key, channel).data());
     }
     /** 6.5 申请取消：未支付立即取消；已支付未开始全额退款取消；已完成取消仍 202 返回当前订单。 */
     @PostMapping("/{orderId}/cancellation")

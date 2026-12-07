@@ -16,7 +16,7 @@ public interface OrderService {
 
     OrderViews.Order getMine(String orderId);
 
-    IdempotencyService.Outcome<OrderViews.OrderConfirmation> mockPayment(String orderId, String key);
+    IdempotencyService.Outcome<OrderViews.OrderConfirmation> mockPayment(String orderId, String key, String channel);
 
     IdempotencyService.Outcome<OrderViews.Order> cancelMine(String orderId, CancelRequests.CustomerCancel input,
                                                            String key);

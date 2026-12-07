@@ -15,6 +15,8 @@ GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`visit_order` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`visit_settlement` TO 'gym_app';
 GRANT SELECT, INSERT ON `gym_saas`.`settlement_revision` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`payment_record` TO 'gym_app';
+GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`wallet_account` TO 'gym_app';
+GRANT SELECT, INSERT ON `gym_saas`.`wallet_ledger` TO 'gym_app';
 GRANT SELECT, INSERT ON `gym_saas`.`card_ledger` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`device` TO 'gym_app';
 GRANT SELECT, INSERT, UPDATE ON `gym_saas`.`device_person` TO 'gym_app';

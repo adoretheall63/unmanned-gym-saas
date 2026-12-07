@@ -65,6 +65,7 @@ class FoundationIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired PasswordEncoder passwords;
     @Autowired IdentityService identities;
+    @Autowired com.hiking.gymsaas.common.security.JwtTokens testTokens;
     @Autowired IdempotencyService idempotency;
     @Autowired MerchantMapper merchants;
     @Autowired AuditService audit;
@@ -100,6 +101,76 @@ class FoundationIntegrationTest {
     @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
     @Autowired com.hiking.gymsaas.booking.service.impl.OrderExpiryService expiry;
+    @Autowired com.hiking.gymsaas.device.service.impl.DevEventServiceImpl deviceEvents;
+
+    private void assertAutoEntry(String source,long order,long store,long user,long entry,long cred,
+                                 String customer,String prefix) throws Exception {
+        String path="/app/orders/"+order+"/open-requests";
+        String events="/dev/mock/devices/"+entry+"/events";
+        if (!source.equals("AUTO_CLOCK"))
+            jdbc.update("UPDATE device SET mock_scenario='DELAYED_EVENT' WHERE id=?",entry);
+        visitHttp("POST",path,customer,Map.of("mode","DEFAULT_ENTRY","startVisitOnSuccess",true),422,false);
+        visitHttp("POST",path,customer,Map.of("scanCode",prefix+"ENTRY","startVisitOnSuccess","true"),400,false);
+        var consent=Map.of("mode","SCAN","scanCode",prefix+"ENTRY","startVisitOnSuccess",true);
+        var op=visitHttp("POST",path,customer,consent,202,false);
+        String id=op.path("id").asText();
+        String query="/app/device-operations/"+id;
+        var confirm=Map.of("orderId",""+order,"operationId",id);
+        if (!source.equals("AUTO_CLOCK")) {
+            assertEquals("PENDING",op.path("autoEntryState").asText());
+            assertTrue(visitHttp("GET",query,customer,null,200,false).path("visitId").isNull());
+            visitHttp("POST","/app/visits",customer,confirm,409,false);
+            assertEquals(0,count("SELECT COUNT(*) FROM visit_session WHERE store_id=?",store));
+            if (source.equals("AUTO_REVOKED")) jdbc.update("UPDATE access_credential SET generation=generation+1 WHERE id=?",cred);
+            if (source.equals("AUTO_DEVICE")) {
+                var entryFact=Map.of("eventKey",prefix+"-entry","eventType","ENTRY","userId",""+user,
+                        "orderId",""+order,"occurredAt",java.time.Instant.now().toString());
+                assertEquals("PROCESSED",visitHttp("POST",events,tokenA,entryFact,202,true).path("processingStatus").asText());
+            }
+            var at=java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            if (source.equals("AUTO_LATE")) at=at.minusSeconds(181);
+            var receipt=Map.of("eventKey",prefix+"-ack","eventType","OPEN_RESULT","operationId",id,
+                    "occurredAt",at.toString(),"result",source.equals("AUTO_FAILED") ? "FAILED" : "SUCCEEDED");
+            if (source.equals("AUTO_RECOVERY")) {
+                // Resume a durable receipt from a worker that stopped before consuming the operation.
+                jdbc.update("""
+                        INSERT INTO device_event(merchant_id,store_id,device_id,dedup_key,event_type,occurred_at,received_at,
+                          payload_summary,processing_status,attempts,lease_until)
+                        VALUES(?,?,?,?,'OPEN_RESULT',?,UTC_TIMESTAMP(3),
+                          JSON_OBJECT('mock',CAST('true' AS JSON),'operationId',?,'result','SUCCEEDED'),
+                          'PROCESSING',1,UTC_TIMESTAMP(3)-INTERVAL 1 SECOND)
+                        """,merchantA,store,entry,prefix+"-ack",java.sql.Timestamp.from(at),id);
+                deviceEvents.recoverEvents();
+            }
+            var evidence=visitHttp("POST",events,tokenA,receipt,202,true);
+            assertTrue(visitHttp("POST",events,tokenA,receipt,202,true).path("duplicate").asBoolean());
+            op=visitHttp("GET",query,customer,null,200,false);
+            if (source.equals("AUTO_REVOKED") || source.equals("AUTO_LATE") || source.equals("AUTO_FAILED")) {
+                assertEquals("REVIEW_REQUIRED",op.path("autoEntryState").asText());
+                assertTrue(op.path("visitId").isNull());
+                assertEquals(0,count("SELECT COUNT(*) FROM visit_session WHERE store_id=?",store));
+                if (!source.equals("AUTO_FAILED")) {
+                    assertEquals("UNMATCHED",evidence.path("processingStatus").asText());
+                    assertEquals(1,count("SELECT COUNT(*) FROM review_task WHERE business_key=CONCAT('DEVICE_EVENT:',?)",evidence.path("eventId").asText()));
+                }
+                return;
+            }
+            assertEquals(at,java.time.Instant.parse(op.path("executedAt").asText()));
+        }
+        assertEquals("SUCCEEDED",op.path("status").asText());
+        assertEquals("STARTED",op.path("autoEntryState").asText());
+        assertFalse(op.path("canConfirmEntry").asBoolean());
+        String visit=op.path("visitId").asText();
+        assertEquals(visit,visitHttp("POST","/app/visits",customer,confirm,201,false).path("id").asText());
+        assertEquals(1,count("SELECT COUNT(*) FROM visit_session WHERE store_id=? AND user_id=? AND entry_source=?",
+                store,user,source.equals("AUTO_DEVICE") ? "DEVICE" : "OPEN_CONFIRMED"));
+        assertEquals(1,count("SELECT COUNT(*) FROM business_event WHERE event_type='OPEN_CONFIRMED' AND target_id=?",visit));
+        var settled=visitHttp("POST","/app/visits/"+visit+"/finish",customer,null,200,false).path("settlement");
+        assertEquals(17,settled.path("baseUsageCent").asLong());
+        assertEquals(983,settled.path("refundCent").asLong());
+        visitHttp("POST","/app/visits/"+visit+"/finish",customer,null,200,false);
+        assertEquals(1,refundCount(order));
+    }
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"LAST", "SHARED", "UNKNOWN", "ROLLBACK", "NEVER_GRANTED", "STALE"})
@@ -195,6 +266,10 @@ class FoundationIntegrationTest {
     }
 
     private long paidOrder(String customer,long store,java.time.LocalDateTime start) throws Exception {
+        return paidOrder(customer,store,start,false);
+    }
+
+    private long paidOrder(String customer,long store,java.time.LocalDateTime start,boolean wallet) throws Exception {
         jdbc.update("INSERT INTO store_slot(merchant_id,store_id,start_at,end_at,capacity,price_cent) VALUES(?,?,?,?,10,1000)",
                 merchantA,store,start,start.plusHours(1));
         long slot=jdbc.queryForObject("SELECT id FROM store_slot WHERE store_id=? AND start_at=?",Long.class,store,start);
@@ -203,13 +278,255 @@ class FoundationIntegrationTest {
                 .content(json.writeValueAsString(Map.of("slotId",Long.toString(slot),"benefitType","TIME_FEE"))))
                 .andExpect(status().isCreated()).andReturn().getResponse();
         long order=json.readTree(response.getContentAsString()).at("/data/id").asLong();
+        if (wallet) {
+            long user=jdbc.queryForObject("SELECT user_id FROM booking_order WHERE id=?",Long.class,order);
+            mvc.perform(post("/app/orders/"+order+"/mock-payment").header("Authorization",bearer(customer))
+                    .header("Idempotency-Key",prefix+"-insufficient").contentType("application/json").content(json.writeValueAsString(Map.of("channel","WALLET"))))
+                    .andExpect(status().isConflict());
+            assertEquals(0,count("SELECT COUNT(*) FROM payment_record WHERE order_id=?",order));
+            jdbc.update("INSERT INTO wallet_account(user_id,balance_cent) VALUES(?,3000) ON DUPLICATE KEY UPDATE balance_cent=3000",user);
+        }
         mvc.perform(post("/app/orders/"+order+"/mock-payment").header("Authorization",bearer(customer))
-                .header("Idempotency-Key",prefix+"-pay-"+slot)).andExpect(status().isOk());
+                .header("Idempotency-Key",prefix+"-pay-"+slot).contentType("application/json").content(wallet ? json.writeValueAsString(Map.of("channel","WALLET")) : "{}")).andExpect(status().isOk());
         return order;
     }
 
     private int refundCount(long order) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM payment_record WHERE order_id=? AND kind='REFUND'",Integer.class,order);
+    }
+
+    private JsonNode visitHttp(String method, String path, String token, Map<String, ?> body,
+                               int expected, boolean devKey) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1" + path))
+                .header("Authorization", bearer(token)).header("Idempotency-Key", UUID.randomUUID().toString());
+        if (devKey) request.header("X-Dev-Key", FoundationTestProperties.DEV_KEY);
+        if (method.equals("GET")) request.GET();
+        else request.header("Content-Type", "application/json").POST(body == null
+                ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        var result = HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(expected, result.statusCode(), path);
+        return json.readTree(result.body()).path("data");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"SELF_CONFIRM","DEVICE","RECOVERY","CONTIGUOUS","MINUTE_REFUND","WALLET","FIXED","SPLIT",
+            "AUTO_CLOCK","AUTO_DELAYED","AUTO_LATE","AUTO_REVOKED","AUTO_FAILED","AUTO_DEVICE","AUTO_RECOVERY"})
+    void mockVisitContract(String source) throws Exception {
+        long store = insertStore(merchantA);
+        jdbc.update("UPDATE store SET status='OPEN' WHERE id=?", store);
+        boolean deviceEntry = !source.equals("SELF_CONFIRM");
+        jdbc.update("INSERT INTO customer_user(wx_app_id,openid) VALUES('visit-fixture',?)",prefix);
+        long customerId=jdbc.queryForObject("SELECT id FROM customer_user WHERE wx_app_id='visit-fixture' AND openid=?",Long.class,prefix);
+        String customer=testTokens.issue(identities.load(Identity.Type.CUSTOMER,customerId));
+        var start = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).withNano(0).plusDays(2);
+        long first = paidOrder(customer,store,start,source.equals("WALLET"));
+        long second = paidOrder(customer,store,start.plusHours(1));
+        long user = jdbc.queryForObject("SELECT user_id FROM booking_order WHERE id=?", Long.class, first);
+        var activeStart = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).withNano(0).minusMinutes(2);
+        for (long order : List.of(first, second)) {
+            var slotStart = order == first ? activeStart : activeStart.plusHours(1);
+            jdbc.update("UPDATE store_slot s JOIN booking_order b ON b.slot_id=s.id SET s.start_at=?,s.end_at=? WHERE b.id=?",
+                    slotStart,slotStart.plusHours(1),order);
+            jdbc.update("UPDATE booking_order SET start_at=?,end_at=?,pay_deadline=? WHERE id=?",slotStart,slotStart.plusHours(1),slotStart,order);
+        }
+        for (var direction : List.of("ENTRY","EXIT")) {
+            jdbc.update("INSERT INTO device(merchant_id,store_id,name,device_type,direction,provider,provider_account_ref,"
+                    + "provider_device_id,scan_code,capabilities) VALUES(?,?,'mock','ACCESS',?,'MOCK',?,?,?,JSON_OBJECT('remoteOpen',true))",
+                    merchantA,store,direction,prefix,direction,prefix+direction);
+        }
+        for (String kind : List.of("LIGHT","CAMERA")) {
+            jdbc.update("INSERT INTO device(merchant_id,store_id,name,device_type,direction,provider,provider_account_ref,provider_device_id,capabilities) VALUES(?,?,?,?,'ENVIRONMENT','MOCK',?,?,JSON_OBJECT())",merchantA,store,kind,kind,prefix,kind);
+        }
+        if (source.equals("MINUTE_REFUND")) jdbc.update("UPDATE store SET message_health='HEALTHY',last_human_alarm_at=UTC_TIMESTAMP(3)-INTERVAL 20 MINUTE,last_message_observed_at=UTC_TIMESTAMP(3) WHERE id=?",store);
+        long entry = jdbc.queryForObject("SELECT id FROM device WHERE scan_code=?",Long.class,prefix+"ENTRY");
+        long exit = jdbc.queryForObject("SELECT id FROM device WHERE scan_code=?",Long.class,prefix+"EXIT");
+        jdbc.update("UPDATE device SET online_status='ONLINE' WHERE store_id=?",store);
+        visitHttp("POST","/app/orders/"+first+"/open-requests",customer,Map.of("scanCode",prefix+"ENTRY"),409,false);
+        jdbc.update("INSERT INTO access_credential(merchant_id,store_id,user_id,device_id,credential_type,generation,observed_generation,observed_status) VALUES(?,?,?,?,'QR',1,1,'ACTIVE')",merchantA,store,user,entry);
+        long cred=jdbc.queryForObject("SELECT id FROM access_credential WHERE device_id=?",Long.class,entry);
+        jdbc.update("INSERT INTO credential_window(merchant_id,store_id,user_id,credential_id,generation,valid_from,valid_to,basis_order_ids) VALUES(?,?,?,?,1,?,?,JSON_ARRAY(?,?))",merchantA,store,user,cred,activeStart.minusMinutes(5),activeStart.plusHours(2),Long.toString(first),Long.toString(second));
+        if (source.equals("FIXED")) jdbc.update("UPDATE booking_order SET rule_snapshot=JSON_REMOVE(rule_snapshot,'$.basePricingMode') WHERE id=?",first);
+        if (source.equals("MINUTE_REFUND")) {
+            String path="/app/orders/"+first+"/open-requests";
+            var scan=Map.of("scanCode",prefix+"ENTRY");
+            jdbc.update("UPDATE booking_order SET start_at=UTC_TIMESTAMP(3)+INTERVAL 6 MINUTE WHERE id=?",first);
+            visitHttp("POST",path,customer,scan,409,false);
+            jdbc.update("UPDATE booking_order SET start_at=UTC_TIMESTAMP(3)+INTERVAL 5 MINUTE WHERE id=?",first);
+            jdbc.update("UPDATE access_credential SET generation=2 WHERE id=?",cred);
+            visitHttp("POST",path,customer,scan,409,false);
+            jdbc.update("UPDATE access_credential SET generation=1 WHERE id=?",cred);
+            visitHttp("POST",path,customer,scan,202,false);
+            jdbc.update("UPDATE booking_order SET start_at=? WHERE id=?",activeStart,first);
+        }
+        if (source.equals("SPLIT")) {
+            jdbc.update("UPDATE payment_record SET amount_cent=200 WHERE order_id=?",first);
+            jdbc.update("INSERT INTO payment_record(merchant_id,user_id,payment_no,order_id,business_key,kind,channel,amount_cent,status,completed_at) VALUES(?,?,UUID(),?,UUID(),'RECEIPT','MOCK',800,'SUCCEEDED',UTC_TIMESTAMP(3))",merchantA,user,first);
+        }
+        if (source.startsWith("AUTO_")) {
+            assertAutoEntry(source,first,store,user,entry,cred,customer,prefix);
+            return;
+        }
+        var open = visitHttp("POST","/app/orders/"+first+"/open-requests",customer,Map.of("scanCode",prefix+"ENTRY"),202,false);
+        assertEquals("SUCCEEDED",open.path("status").asText());
+        assertEquals("NOT_REQUESTED",open.path("autoEntryState").asText());
+        assertEquals(0,count("SELECT COUNT(*) FROM visit_session WHERE store_id=?",store));
+        var confirm = Map.of("orderId",""+first,"operationId",open.path("id").asText());
+        var entryEvent = Map.of("eventType","ENTRY","eventKey",prefix+"-entry","occurredAt",java.time.Instant.now().toString(),
+                "userId",""+user,"orderId",""+first);
+        String eventPath = "/dev/mock/devices/"+entry+"/events";
+        if (deviceEntry) {
+            visitHttp("POST",eventPath,tokenA,entryEvent,401,false);
+            var exec = Executors.newFixedThreadPool(2);
+            try {
+                var startGate = new CountDownLatch(1);
+                Callable<JsonNode> send = () -> { startGate.await(); return visitHttp("POST",eventPath,tokenA,entryEvent,202,true); };
+                var a = exec.submit(send); var b = exec.submit(send); startGate.countDown();
+                var one=a.get(); var two=b.get();
+                assertEquals(one.path("eventId"),two.path("eventId"));
+                assertNotEquals(one.path("duplicate"),two.path("duplicate"));
+                assertEquals("PROCESSED",one.path("processingStatus").asText());
+            } finally { exec.shutdownNow(); }
+        } else {
+            var one=visitHttp("POST","/app/visits",customer,confirm,201,false);
+            assertEquals(one.path("id"),visitHttp("POST","/app/visits",customer,confirm,201,false).path("id"));
+        }
+        var current=visitHttp("GET","/app/visits/current?storeId="+store,customer,null,200,false).path("visit");
+        assertEquals(deviceEntry ? "DEVICE" : source,current.path("entrySource").asText());
+        String id=current.path("id").asText();
+        assertEquals(1,count("SELECT COUNT(*) FROM device_operation WHERE store_id=? AND action='LIGHT_ON'",store));
+        deviceEvents.recoverEvents();
+        assertEquals(1,count("SELECT COUNT(*) FROM device_operation WHERE store_id=? AND action='LIGHT_ON' AND status='SUCCEEDED'",store));
+        if (!deviceEntry) {
+            var corrected = new java.util.HashMap<>(entryEvent);
+            corrected.put("occurredAt",java.time.Instant.now().minusSeconds(4).toString());
+            var receipt = visitHttp("POST",eventPath,tokenA,corrected,202,true);
+            assertEquals("PROCESSED",receipt.path("processingStatus").asText());
+            assertEquals(1,count("SELECT COUNT(*) FROM business_event WHERE target_id=? AND device_event_id=? AND event_type='ENTRY_TIME_CORRECTED'",id,receipt.path("eventId").asText()));
+            assertEquals(1,count("SELECT COUNT(*) FROM visit_session v JOIN visit_order o ON o.visit_id=v.id JOIN device_event e ON e.id=? WHERE v.id=? AND v.entry_source='DEVICE' AND v.entry_at=e.occurred_at AND o.used_from=v.entry_at",receipt.path("eventId").asText(),id));
+        }
+        visitHttp("GET","/admin/visits/"+id,tokenA,null,200,false);
+        visitHttp("GET","/admin/visits/"+id,tokenB,null,404,false);
+        String atEntry=jdbc.queryForObject("SELECT status FROM booking_order WHERE id=?",String.class,first);
+        if (deviceEntry) {
+            String exitPath = "/dev/mock/devices/"+exit+"/events";
+            if (source.equals("CONTIGUOUS")) {
+                // Advance the synthetic slot boundary within this visit.
+                var boundary = jdbc.queryForObject("SELECT UTC_TIMESTAMP(3)",java.time.LocalDateTime.class);
+                jdbc.update("UPDATE booking_order SET end_at=? WHERE id=?",boundary,first);
+                jdbc.update("UPDATE booking_order SET start_at=?,pay_deadline=? WHERE id=?",boundary,boundary,second);
+                var exitSecond = Map.of("eventType","EXIT","eventKey",prefix+"-end","occurredAt",java.time.Instant.now().toString(),
+                        "userId",""+user,"orderId",""+second);
+                assertEquals("PROCESSED",visitHttp("POST",exitPath,tokenA,exitSecond,202,true).path("processingStatus").asText());
+                assertEquals(2,count("SELECT COUNT(*) FROM visit_order WHERE visit_id=? AND used_to IS NOT NULL",id));
+                assertEquals(2,count("SELECT COUNT(*) FROM booking_order WHERE id IN (?,?) AND status='FINISHED'",first,second));
+                return;
+            }
+            var exitEvent=Map.of("eventType","EXIT","eventKey",prefix+"-exit","occurredAt",java.time.Instant.now().toString(),
+                    "userId",""+user,"orderId",""+first);
+            if (source.equals("DEVICE")) {
+                var late = new java.util.HashMap<>(exitEvent);
+                late.put("occurredAt",java.time.Instant.now().minusSeconds(180).toString());
+                late.put("eventKey",prefix+"-late");
+                var evidence = visitHttp("POST",exitPath,tokenA,late,202,true);
+                assertEquals("UNMATCHED",evidence.path("processingStatus").asText());
+                assertEquals(1,count("SELECT COUNT(*) FROM review_task WHERE business_key=CONCAT('DEVICE_EVENT:',?)",evidence.path("eventId").asText()));
+                assertEquals(1,count("SELECT COUNT(*) FROM visit_session WHERE id=? AND status='IN_STORE'",id));
+            }
+            if (source.equals("RECOVERY")) {
+                // A failed capacity projection must leave both the original visit and the inbox fact recoverable.
+                jdbc.update("UPDATE booking_order SET capacity_held=0 WHERE id=?",first);
+                try {
+                    visitHttp("POST","/dev/mock/devices/"+exit+"/events",tokenA,exitEvent,202,true);
+                } finally {
+                    assertAll(
+                        () -> assertEquals(1,count("SELECT COUNT(*) FROM visit_session WHERE id=? AND status='IN_STORE'",id)),
+                        () -> assertEquals(0,count("SELECT COUNT(*) FROM settlement_revision r JOIN visit_settlement s ON s.id=r.settlement_id WHERE s.visit_id=?",id)),
+                        () -> assertEquals(1,count("SELECT COUNT(*) FROM device_event WHERE device_id=? AND dedup_key=?",exit,prefix+"-exit"),"durable inbox")
+                    );
+                }
+                jdbc.update("UPDATE booking_order SET capacity_held=1 WHERE id=?",first);
+                long event=jdbc.queryForObject("SELECT id FROM device_event WHERE device_id=? AND dedup_key=?",Long.class,exit,prefix+"-exit");
+                assertEquals(1,count("SELECT COUNT(*) FROM device_event WHERE id=? AND processing_status='FAILED' AND attempts=1",event));
+                // A worker stopped after claiming this event; another worker may reclaim its expired lease.
+                jdbc.update("UPDATE device_event SET processing_status='PROCESSING',lease_until=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE id=?",event);
+                deviceEvents.recoverEvents();
+                deviceEvents.recoverEvents();
+                assertEquals(1,count("SELECT COUNT(*) FROM device_event WHERE id=? AND processing_status='PROCESSED' AND attempts=2",event));
+                assertEquals(1,count("SELECT COUNT(*) FROM payment_record WHERE order_id=? AND kind='REFUND' AND refund_of_id IS NOT NULL",first));
+                assertEquals(1,count("SELECT COUNT(*) FROM visit_session WHERE id=? AND status='LEFT' AND exit_source='DEVICE'",id));
+                assertEquals(1,count("SELECT COUNT(*) FROM settlement_revision r JOIN visit_settlement s ON s.id=r.settlement_id WHERE s.visit_id=?",id));
+            }
+            visitHttp("POST","/dev/mock/devices/"+exit+"/events",tokenA,exitEvent,202,true);
+        }
+        var finish=visitHttp("POST","/app/visits/"+id+"/finish",customer,null,200,false);
+        var repeat=visitHttp("POST","/app/visits/"+id+"/finish",customer,null,200,false);
+        if (source.equals("WALLET")) {
+            assertEquals("REFUNDED",finish.at("/settlement/baseRefundStatus").asText());
+            assertEquals(2,count("SELECT COUNT(*) FROM wallet_ledger WHERE order_id=?",first));
+            assertEquals(1,count("SELECT COUNT(*) FROM payment_record WHERE order_id=? AND kind='REFUND' AND channel='WALLET'",first));
+            assertEquals(3000-finish.at("/settlement/baseUsageCent").asLong(),jdbc.queryForObject("SELECT balance_cent FROM wallet_account WHERE user_id=?",Long.class,user));
+        }
+        if (source.equals("FIXED")) {
+            assertEquals("FIXED_SLOT",finish.at("/settlement/basePricingMode").asText());
+            assertEquals(0,refundCount(first));
+        }
+        if (source.equals("SPLIT")) {
+            assertEquals(2,refundCount(first));
+            assertEquals(200,jdbc.queryForObject("SELECT amount_cent FROM payment_record WHERE order_id=? AND kind='REFUND' ORDER BY refund_of_id LIMIT 1",Long.class,first));
+        }
+        if (source.equals("MINUTE_REFUND")) {
+            assertAll(
+                () -> assertEquals("ACTUAL_MINUTE_V1",finish.at("/settlement/basePricingMode").asText(),"new cash order pricing mode"),
+                () -> assertTrue(finish.at("/settlement/refundCent").asLong() > 0,"short visit should have a base fee refund"),
+                () -> assertEquals(1,finish.at("/settlement/baseOrderCharges").size(),"used cash order allocation"),
+                () -> assertEquals(1,count("SELECT COUNT(*) FROM payment_record WHERE order_id=? AND kind='REFUND' AND refund_of_id IS NOT NULL",first),"one refund after repeated finish")
+            );
+        }
+        assertAll(
+            () -> assertEquals("IN_USE",atEntry,"entry order state"),
+            () -> assertEquals(""+second,current.path("lastOrderId").asText(),"continuous window last order"),
+            () -> assertEquals("LEFT",finish.at("/visit/status").asText()),
+            () -> assertEquals("SETTLED",repeat.at("/settlement/status").asText()),
+            () -> assertEquals(1,count("SELECT COUNT(*) FROM visit_order WHERE visit_id=? AND order_id=? AND used_to IS NOT NULL",id,first),"visit coverage"),
+            () -> assertEquals(1,count("SELECT COUNT(*) FROM settlement_revision r JOIN visit_settlement s ON s.id=r.settlement_id WHERE s.visit_id=?",id)),
+            () -> assertEquals("FINISHED",jdbc.queryForObject("SELECT status FROM booking_order WHERE id=?",String.class,first)),
+            () -> assertEquals(1,count("SELECT COUNT(*) FROM booking_order o JOIN store_slot s ON s.id=o.slot_id WHERE o.id=? AND o.capacity_held=1 AND s.reserved_count=1",first)),
+            () -> assertEquals("RESERVED",jdbc.queryForObject("SELECT status FROM booking_order WHERE id=?",String.class,second)),
+            () -> assertEquals(1,finish.at("/visit/usedOrderIds").size(),"only this visit's used orders")
+        );
+        assertEquals(1,count("SELECT COUNT(*) FROM device_operation WHERE credential_id=? AND generation=2 AND request_summary->>'$.source'='VISIT_FINISH'",cred));
+        assertEquals(1,count("SELECT COUNT(*) FROM credential_window WHERE credential_id=? AND generation=2 AND JSON_CONTAINS(basis_order_ids,JSON_QUOTE(?)) AND NOT JSON_CONTAINS(basis_order_ids,JSON_QUOTE(?))",cred,""+second,""+first));
+        if (source.equals("MINUTE_REFUND")) {
+            assertEquals(1,count("SELECT COUNT(*) FROM device_operation WHERE store_id=? AND action='LIGHT_OFF' AND next_attempt_at>=created_at+INTERVAL 299 SECOND",store));
+            jdbc.update("UPDATE store SET last_human_alarm_at=UTC_TIMESTAMP(3) WHERE id=?",store);
+            jdbc.update("UPDATE device_operation SET next_attempt_at=UTC_TIMESTAMP(3) WHERE store_id=? AND action='LIGHT_OFF'",store);
+            deviceEvents.recoverEvents();
+            assertEquals(1,count("SELECT COUNT(*) FROM device_operation WHERE store_id=? AND action='LIGHT_OFF' AND status='SUPERSEDED'",store));
+        } else assertEquals(0,count("SELECT COUNT(*) FROM device_operation WHERE store_id=? AND action='LIGHT_OFF'",store));
+        var cancellation=visitHttp("POST","/app/orders/"+second+"/cancellation",customer,Map.of("reason","future slot unused"),202,false);
+        assertEquals("CANCEL_PENDING",cancellation.path("status").asText());
+        expiry.resumeCancellations();
+        assertEquals(1,count("SELECT COUNT(*) FROM booking_order WHERE id=? AND status='CANCELLED'",second));
+    }
+
+    @Test
+    void legacyVisitWithoutUsageEvidenceLeavesForReview() throws Exception {
+        long store = insertStore(merchantA);
+        jdbc.update("UPDATE store SET status='OPEN' WHERE id=?",store);
+        String customer = customerLogin("CUSTOMER_B");
+        var start = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusDays(3);
+        long order = paidOrder(customer,store,start);
+        jdbc.update("""
+            INSERT INTO visit_session(merchant_id,store_id,user_id,visit_no,entry_at,entry_source,authorized_end_at,last_order_id)
+            SELECT merchant_id,store_id,user_id,?,UTC_TIMESTAMP(3),'SELF_CONFIRM',end_at,id FROM booking_order WHERE id=?
+            """,prefix,order);
+        long visit = jdbc.queryForObject("SELECT id FROM visit_session WHERE visit_no=?",Long.class,prefix);
+        var result = visitHttp("POST","/app/visits/"+visit+"/finish",customer,null,200,false);
+        assertEquals("LEFT",result.at("/visit/status").asText());
+        assertEquals("REVIEW_REQUIRED",result.at("/settlement/status").asText());
+        assertEquals(1,count("SELECT COUNT(*) FROM review_task WHERE visit_id=? AND status='OPEN'",visit));
+        assertEquals(0,count("SELECT COUNT(*) FROM visit_order WHERE visit_id=?",visit));
+        assertEquals(1,count("SELECT COUNT(*) FROM booking_order WHERE id=? AND status='RESERVED'",order));
     }
 
     @Test

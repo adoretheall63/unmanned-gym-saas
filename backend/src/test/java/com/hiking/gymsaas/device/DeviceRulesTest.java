@@ -21,9 +21,9 @@ class DeviceRulesTest {
     private static final LocalDateTime END = LocalDateTime.of(2026, 11, 25, 11, 0);
 
     @Test
-    void openWindowStartsThirtyMinutesEarlyAndEndsAtSlotEnd() {
-        assertTrue(DeviceRules.openWindow(START.minusMinutes(30), START, END));
-        assertFalse(DeviceRules.openWindow(START.minusMinutes(31), START, END));
+    void openWindowStartsFiveMinutesEarlyAndEndsAtSlotEnd() {
+        assertTrue(DeviceRules.openWindow(START.minusMinutes(5), START, END));
+        assertFalse(DeviceRules.openWindow(START.minusMinutes(5).minusNanos(1), START, END));
         assertTrue(DeviceRules.openWindow(START.plusMinutes(30), START, END));
         assertFalse(DeviceRules.openWindow(END, START, END));
         assertFalse(DeviceRules.openWindow(START, null, END));

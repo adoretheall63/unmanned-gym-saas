@@ -13,7 +13,7 @@ public final class SettlementRequests {
     public record Adjustment(
             @NotNull @Min(1) @Max(9007199254740991L) Long expectedVersion,
             @NotBlank @Size(max = 19) String reviewTaskId,
-            @NotNull Long adjustmentCent,
+            @NotNull @Min(-9007199254740991L) @Max(9007199254740991L) Long adjustmentCent,
             @NotBlank @Size(min = 1, max = 500) String reason) { }
 
     public record Refund(

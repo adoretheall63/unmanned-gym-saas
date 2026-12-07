@@ -32,6 +32,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 账单实现（Q061–Q067）：
@@ -189,6 +190,7 @@ public class SettlementServiceImpl implements SettlementService {
     // ---------- 9.10 人工调整 ----------
 
     @Override
+    @Transactional
     public VisitViews.Settlement adjust(String visitId, SettlementRequests.Adjustment input) {
         long merchantId = CurrentIdentity.merchantId();
         long adminId = CurrentIdentity.admin().id();
@@ -199,9 +201,8 @@ public class SettlementServiceImpl implements SettlementService {
         }
         var settlement = visits.lockSettlement(id);
         if (settlement == null) throw new BusinessException(ErrorCode.NOT_FOUND);
-        if (!settlement.getVersion().equals(input.expectedVersion())) {
-            throw new BusinessException(ErrorCode.STATE_CONFLICT);
-        }
+        if (!settlement.getVersion().equals(input.expectedVersion())) throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+        if (!"LEFT".equals(visit.getStatus())) throw new BusinessException(ErrorCode.STATE_CONFLICT);
         long taskId = Ids.parse(input.reviewTaskId());
         var task = visits.reviewTask(taskId, merchantId);
         if (task == null || !"RESOLVED".equals(String.valueOf(task.get("status")))) {
@@ -226,8 +227,10 @@ public class SettlementServiceImpl implements SettlementService {
                 "totalDueCent", totalDue, "reviewTaskId", taskId, "reason", input.reason(),
                 "calculation", "ADJUSTED")));
         settlements.updateById(settlement);
+        if (visits.unresolvedFacts(id)>0) throw new BusinessException(ErrorCode.STATE_CONFLICT);
         visits.clearReview(id);
-        visits.resolveReviewTask(taskId, merchantId, adminId, input.reason(), now);
+        visits.auditSettlement(id,adminId,newVersion,input.reason(),null);
+        if (paid>totalDue) visits.reviewOverpayment(id,newVersion,paid-totalDue);
         insertRevision(visit, settlement, newVersion, totalDue, "人工调整：" + input.reason(), adminId);
         return view(visits.visit(id), settlements.selectById(settlement.getId()), now);
     }
@@ -235,6 +238,7 @@ public class SettlementServiceImpl implements SettlementService {
     // ---------- 9.11 退还多付超时款 ----------
 
     @Override
+    @Transactional
     public SettlementViews.RefundResult refund(String visitId, SettlementRequests.Refund input) {
         long merchantId = CurrentIdentity.merchantId();
         long adminId = CurrentIdentity.admin().id();
@@ -245,10 +249,11 @@ public class SettlementServiceImpl implements SettlementService {
         }
         var settlement = visits.lockSettlement(id);
         if (settlement == null) throw new BusinessException(ErrorCode.NOT_FOUND);
-        if (!settlement.getVersion().equals(input.expectedVersion())) {
+        if (!settlement.getVersion().equals(input.expectedVersion())) throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+        if (!"LEFT".equals(visit.getStatus()) || Boolean.TRUE.equals(visit.getReviewRequired()) ||
+                "REVIEW_REQUIRED".equals(settlement.getStatus()) || visits.unresolvedFacts(id)>0)
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
-        }
-        var original = payments.selectById(Ids.parse(input.originalPaymentId()));
+        var original = payments.lockOvertimeReceipt(Ids.parse(input.originalPaymentId()),merchantId,id);
         if (original == null || !"RECEIPT".equals(original.getKind())
                 || !merchantIdEquals(original.getMerchantId(), merchantId)
                 || original.getVisitId() == null || original.getVisitId() != id
@@ -260,13 +265,13 @@ public class SettlementServiceImpl implements SettlementService {
         long paid = settlement.getPaidCent() == null ? 0 : settlement.getPaidCent();
         long totalDue = overtime + adjustment;
         long refundDue = SettlementRules.refundDue(totalDue, paid);
-        long alreadyRefunded = payments.refundedForOriginal(original.getId());
+        long alreadyRefunded = payments.refunds(original.getId()).stream().mapToLong(Long::longValue).sum();
         long refundable = SettlementRules.refundable(original.getAmountCent(), alreadyRefunded, refundDue);
         if (input.amountCent() > refundable) throw new BusinessException(ErrorCode.STATE_CONFLICT);
         LocalDateTime now = visits.lockedNow();
         long newVersion = SettlementRules.nextVersion(settlement.getVersion());
         String businessKey = "OT_REFUND:" + id + ":" + newVersion;
-        payments.insertRefund(merchantId, original.getUserId(), SettlementRules.overtimePaymentNo(now), id,
+        payments.insertOvertimeRefund(merchantId, original.getUserId(), SettlementRules.overtimePaymentNo(now), id,
                 original.getId(), businessKey, input.amountCent(), now);
         var refundPayment = payments.byBusinessKey(merchantId, businessKey);
         long newPaid = paid - input.amountCent();
@@ -277,11 +282,12 @@ public class SettlementServiceImpl implements SettlementService {
         settlement.setStatus(remaining > 0 ? "PAYMENT_DUE" : "SETTLED");
         settlement.setCalculationSnapshot(merge(settlement, java.util.Map.of(
                 "settlementVersion", newVersion, "refundPaymentId", refundPayment.getId(),
-                "refundCent", input.amountCent(), "originalPaymentId", original.getId(),
+                "overtimeRefundCent", input.amountCent(), "originalPaymentId", original.getId(),
                 "remainingRefundableCent", newRefundDue, "reason", input.reason(),
                 "calculation", "REFUNDED")));
         settlements.updateById(settlement);
         insertRevision(visit, settlement, newVersion, totalDue, "退还多付：" + input.reason(), adminId);
+        visits.auditSettlement(id,adminId,newVersion,input.reason(),refundPayment.getId());
         return new SettlementViews.RefundResult(paymentView(refundPayment), newRefundDue);
     }
 
@@ -297,6 +303,10 @@ public class SettlementServiceImpl implements SettlementService {
         revision.setCalculationSnapshot(settlement.getCalculationSnapshot());
         revision.setReason(reason);
         revision.setAdminId(adminId);
+        if (adminId != null && settlement.getCalculationSnapshot() instanceof ObjectNode snapshot) {
+            snapshot.put("operatorName",visits.operatorName(adminId,visit.getMerchantId()));
+            revision.setCalculationSnapshot(snapshot);
+        }
         revisions.insert(revision);
     }
 
@@ -348,11 +358,37 @@ public class SettlementServiceImpl implements SettlementService {
         long paid = settlement.getPaidCent() == null ? 0 : settlement.getPaidCent();
         long totalDue = amount + adjustment;
         long remaining = VisitRules.remaining(totalDue, paid);
-        long basePaid = visit.getLastOrderId() == null ? 0 : visits.basePaidForOrder(visit.getLastOrderId());
+        var used = visits.usedOrderIds(visit.getId());
+        long basePaid = used.stream().mapToLong(visits::basePaidForOrder).sum();
+        var snapshot = settlement.getCalculationSnapshot();
+        var charges = new java.util.ArrayList<VisitViews.BaseCharge>();
+        var modes = new java.util.HashSet<String>();
+        if (estimate) {
+            for (long id : used) {
+                var order = orders.selectById(id);
+                if (!"TIME_FEE".equals(order.getBenefitType())) {
+                    modes.add("CARD_ONLY");
+                    continue;
+                }
+                String mode = order.getRuleSnapshot().path("basePricingMode").asText("FIXED_SLOT");
+                modes.add(mode);
+                charges.add(VisitRules.baseCharge(order,visit.getEntryAt(),now,mode));
+            }
+        } else if (snapshot.has("baseOrderCharges")) {
+            charges.addAll(json.convertValue(snapshot.get("baseOrderCharges"),
+                    new com.fasterxml.jackson.core.type.TypeReference<java.util.List<VisitViews.BaseCharge>>() {}));
+        }
+        long refund = charges.stream().mapToLong(VisitViews.BaseCharge::refundCent).sum();
+        String pricing = modes.size()>1 ? "MIXED" : modes.stream().findFirst().orElse("FIXED_SLOT");
         return new VisitViews.Settlement(settlement.getId().toString(), visit.getId().toString(), version,
                 status, estimate, at(visit.getEntryAt()), at(visit.getExitAt()), at(visit.getAuthorizedEndAt()),
                 minutes, price, cap, amount, adjustment, totalDue, paid, remaining, SettlementRules.refundDue(totalDue, paid), basePaid,
-                Boolean.TRUE.equals(visit.getReviewRequired()));
+                Boolean.TRUE.equals(visit.getReviewRequired()),estimate ? pricing : snapshot.path("basePricingMode").asText("FIXED_SLOT"),
+                estimate ? at(now) : snapshot.hasNonNull("baseQuoteAt") ? OffsetDateTime.parse(snapshot.get("baseQuoteAt").asText()) : at(visit.getExitAt()),
+                charges.stream().mapToLong(VisitViews.BaseCharge::billedMinutes).sum(),
+                charges.isEmpty() && !estimate ? snapshot.path("baseUsageCent").asLong(basePaid) : charges.stream().mapToLong(VisitViews.BaseCharge::usageCent).sum(),
+                estimate ? refund : snapshot.path("refundCent").asLong(),snapshot.path("baseRefundedCent").asLong(),
+                estimate ? (refund>0 ? "ESTIMATE" : "NOT_APPLICABLE") : snapshot.path("baseRefundStatus").asText("NOT_APPLICABLE"),charges);
     }
 
     private PaymentViews.Payment paymentView(PaymentRecord record) {

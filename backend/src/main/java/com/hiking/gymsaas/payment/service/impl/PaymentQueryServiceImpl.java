@@ -1,6 +1,6 @@
 package com.hiking.gymsaas.payment.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.hiking.gymsaas.common.exception.BusinessException;
 import com.hiking.gymsaas.common.exception.ErrorCode;
@@ -33,12 +33,13 @@ public class PaymentQueryServiceImpl implements PaymentQueryService {
     }
 
     @Override
-    public PageResult<PaymentViews.Payment> listMine(PageQuery query, String kind) {
+    public PageResult<PaymentViews.Payment> listMine(PageQuery query, String merchantId, String kind) {
         long userId = CurrentIdentity.customer().id();
-        var filter = new LambdaQueryWrapper<PaymentRecord>()
-                .eq(PaymentRecord::getUserId, userId)
-                .eq(kind != null && !kind.isBlank(), PaymentRecord::getKind, kind)
-                .orderByDesc(PaymentRecord::getCompletedAt, PaymentRecord::getId);
+        var filter = new QueryWrapper<PaymentRecord>()
+                .eq("user_id", userId)
+                .eq(merchantId != null,"merchant_id",merchantId == null ? null : Ids.parse(merchantId))
+                .eq(kind != null && !kind.isBlank(), "kind", kind)
+                .orderByDesc("COALESCE(completed_at,created_at)","id");
         var page = payments.selectPage(query.toPage(), filter);
         return new PageResult<>(page.getCurrent(), page.getSize(), page.getTotal(),
                 page.getRecords().stream().map(this::view).toList());

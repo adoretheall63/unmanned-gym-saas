@@ -385,20 +385,10 @@ public class VisitServiceImpl implements VisitService {
             var rules=order.getRuleSnapshot();
             String mode=rules==null ? "FIXED_SLOT" : rules.path("basePricingMode").asText("FIXED_SLOT");
             modes.add(mode);
-            var from=visit.getEntryAt().isAfter(order.getStartAt()) ? visit.getEntryAt() : order.getStartAt();
-            var to=exitAt.isBefore(order.getEndAt()) ? exitAt : order.getEndAt();
-            long elapsed=Math.max(0,Duration.between(from,to).toMillis());
-            long slotMinutes=Duration.between(order.getStartAt(),order.getEndAt()).toMinutes();
-            long billed=0, usage=order.getBaseAmountCent();
-            if ("ACTUAL_MINUTE_V1".equals(mode)) {
-                billed=Math.min(slotMinutes,(elapsed+59999)/60000);
-                usage=java.math.BigInteger.valueOf(usage).multiply(java.math.BigInteger.valueOf(billed))
-                        .add(java.math.BigInteger.valueOf(slotMinutes/2)).divide(java.math.BigInteger.valueOf(slotMinutes)).longValueExact();
-            } else if (!"FIXED_SLOT".equals(mode)) {
-                reviewRequired=true;
-            }
-            long refund=order.getBaseAmountCent()-usage;
-            charges.add(new VisitViews.BaseCharge(id,elapsed,billed,order.getBaseAmountCent(),usage,refund));
+            var charge=VisitRules.baseCharge(order,visit.getEntryAt(),exitAt,mode);
+            if (!"FIXED_SLOT".equals(mode) && !"ACTUAL_MINUTE_V1".equals(mode)) reviewRequired=true;
+            charges.add(charge);
+            long refund=charge.refundCent();
             prepaid.put(id,order.getBaseAmountCent());
             refunds.put(id,refund);
         }

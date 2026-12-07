@@ -21,6 +21,25 @@ public interface PaymentMapper extends BaseMapper<PaymentRecord> {
             + "AND status = 'SUCCEEDED' ORDER BY id LIMIT 1")
     PaymentRecord orderReceipt(long orderId);
 
+    /** 9.11 退还多付超时款：REFUND 流水。 */
+    @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, visit_id, refund_of_id, business_key, "
+            + "kind, channel, amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, "
+            + "#{visitId}, #{refundOfId}, #{businessKey}, 'REFUND', 'MOCK', #{amountCent}, 'SUCCEEDED', #{completedAt})")
+    int insertOvertimeRefund(@Param("merchantId") long merchantId, @Param("userId") long userId,
+                     @Param("paymentNo") String paymentNo, @Param("visitId") long visitId,
+                     @Param("refundOfId") long refundOfId, @Param("businessKey") String businessKey,
+                     @Param("amountCent") long amountCent, @Param("completedAt") LocalDateTime completedAt);
+
+    @Select("SELECT * FROM payment_record WHERE id=#{id} AND merchant_id=#{merchantId} AND visit_id=#{visitId} FOR UPDATE")
+    PaymentRecord lockOvertimeReceipt(long id,long merchantId,long visitId);
+    /** 9.2 超时补缴收款（visit_id 归属），业务键含结算版本防重复收费。 */
+    @Insert("INSERT INTO payment_record(merchant_id, user_id, payment_no, visit_id, business_key, kind, channel, "
+            + "amount_cent, status, completed_at) VALUES(#{merchantId}, #{userId}, #{paymentNo}, #{visitId}, "
+            + "#{businessKey}, 'RECEIPT', 'MOCK', #{amountCent}, 'SUCCEEDED', #{completedAt})")
+    int insertOvertimeReceipt(@Param("merchantId") long merchantId, @Param("userId") long userId,
+                              @Param("paymentNo") String paymentNo, @Param("visitId") long visitId,
+                              @Param("businessKey") String businessKey, @Param("amountCent") long amountCent,
+                              @Param("completedAt") LocalDateTime completedAt);
     /** 锁原成功收款：退款占额计算与写入在同一行锁内串行。 */
     @Select("SELECT * FROM payment_record WHERE order_id = #{orderId} AND merchant_id = #{merchantId} "
             + "AND user_id = #{userId} AND kind = 'RECEIPT' AND status = 'SUCCEEDED' ORDER BY id LIMIT 1 "

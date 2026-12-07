@@ -161,6 +161,13 @@ class FoundationIntegrationTest {
         assertEquals("STARTED",op.path("autoEntryState").asText());
         assertFalse(op.path("canConfirmEntry").asBoolean());
         String visit=op.path("visitId").asText();
+        if (source.equals("AUTO_CLOCK")) {
+            var quote=visitHttp("GET","/app/visits/"+visit+"/settlement",customer,null,200,false);
+            assertTrue(quote.path("isEstimate").asBoolean());
+            assertEquals("ESTIMATE",quote.path("baseRefundStatus").asText());
+            assertEquals(983,quote.path("refundCent").asLong());
+            assertEquals(0,refundCount(order));
+        }
         assertEquals(visit,visitHttp("POST","/app/visits",customer,confirm,201,false).path("id").asText());
         assertEquals(1,count("SELECT COUNT(*) FROM visit_session WHERE store_id=? AND user_id=? AND entry_source=?",
                 store,user,source.equals("AUTO_DEVICE") ? "DEVICE" : "OPEN_CONFIRMED"));
@@ -170,6 +177,34 @@ class FoundationIntegrationTest {
         assertEquals(983,settled.path("refundCent").asLong());
         visitHttp("POST","/app/visits/"+visit+"/finish",customer,null,200,false);
         assertEquals(1,refundCount(order));
+        if (source.equals("AUTO_CLOCK")) assertSettlementChanges(visit,store,user,customer,settled);
+    }
+
+    private void assertSettlementChanges(String visit,long store,long user,String customer,JsonNode settled) throws Exception {
+        String path="/admin/visits/"+visit+"/settlement";
+        var bill=visitHttp("GET",path,tokenA,null,200,false);
+        assertEquals(settled,bill);
+        visitHttp("GET",path,tokenB,null,404,false);
+        jdbc.update("""
+                INSERT INTO review_task(merchant_id,store_id,user_id,visit_id,category,business_key,evidence,status,resolution,resolved_by,resolved_at)
+                VALUES(?,?,?,?,'OTHER',UUID(),JSON_OBJECT(),'RESOLVED','已核实',?,UTC_TIMESTAMP(3))
+                """,merchantA,store,user,visit,adminA);
+        String review=jdbc.queryForObject("SELECT id FROM review_task WHERE visit_id=? AND status='RESOLVED'",String.class,visit);
+        var adjustment=Map.of("expectedVersion",1,"reviewTaskId",review,"adjustmentCent",100,"reason","已核实调整");
+        assertEquals("PAYMENT_DUE",visitHttp("POST",path+"/adjustments",tokenA,adjustment,200,false).path("status").asText());
+        var paid=visitHttp("POST","/app/visits/"+visit+"/mock-overtime-payment",customer,null,200,false);
+        String original=paid.at("/payment/id").asText();
+        var lower=Map.of("expectedVersion",3,"reviewTaskId",review,"adjustmentCent",20,"reason","核实后下调");
+        assertEquals(80,visitHttp("POST",path+"/adjustments",tokenA,lower,200,false).path("refundDueCent").asLong());
+        var refund=Map.of("expectedVersion",4,"originalPaymentId",original,"amountCent",80,"reason","退超时多付");
+        visitHttp("POST",path+"/refunds",tokenA,refund,200,false);
+        visitHttp("POST",path+"/refunds",tokenA,refund,409,false);
+        var finalBill=visitHttp("GET",path,tokenA,null,200,false);
+        assertEquals(0,finalBill.path("refundDueCent").asLong());
+        assertEquals(983,finalBill.path("refundCent").asLong());
+        assertEquals(1,count("SELECT COUNT(*) FROM payment_record WHERE refund_of_id=? AND kind='REFUND'",original));
+        assertEquals(0,visitHttp("GET","/app/payments?merchantId="+merchantB,customer,null,200,false).get("total").asLong());
+        assertEquals(3,count("SELECT COUNT(*) FROM business_event WHERE event_type='SETTLEMENT_REVISED' AND target_id=?",visit));
     }
 
     @org.junit.jupiter.params.ParameterizedTest

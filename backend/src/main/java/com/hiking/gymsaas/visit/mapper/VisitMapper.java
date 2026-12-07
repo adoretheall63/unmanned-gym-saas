@@ -23,6 +23,10 @@ import org.apache.ibatis.annotations.Update;
 @InterceptorIgnore(tenantLine = "true")
 public interface VisitMapper extends BaseMapper<VisitSession> {
 
+    /** 锁内当前时间（DB UTC），统一账单预估/确认时间基准。 */
+    @Select("SELECT UTC_TIMESTAMP(3)")
+    LocalDateTime lockedNow();
+
     @Select("SELECT * FROM visit_session WHERE id = #{id} FOR UPDATE")
     VisitSession lockVisit(long id);
 
@@ -57,6 +61,33 @@ public interface VisitMapper extends BaseMapper<VisitSession> {
     @Select("SELECT COALESCE(SUM(CASE WHEN kind = 'RECEIPT' THEN amount_cent ELSE -amount_cent END),0) "
             + "FROM payment_record WHERE order_id = #{orderId} AND status = 'SUCCEEDED'")
     long basePaidForOrder(long orderId);
+    /** 9.10 调整前必须核实本商家、本次到店的复核待办。 */
+    @Select("SELECT id, merchant_id, store_id, user_id, visit_id, category, status, resolution, resolved_by "
+            + "FROM review_task WHERE id = #{taskId} AND merchant_id = #{merchantId} FOR UPDATE")
+    java.util.Map<String, Object> reviewTask(@Param("taskId") long taskId, @Param("merchantId") long merchantId);
+
+    @Update("UPDATE visit_session SET review_required = 0 WHERE id = #{visitId}")
+    int clearReview(long visitId);
+
+    @Select("SELECT COUNT(*) FROM review_task WHERE visit_id=#{visit} AND status<>'RESOLVED' AND category<>'OVERTIME_REFUND' FOR UPDATE")
+    long unresolvedFacts(long visit);
+
+    @Select("SELECT username FROM admin_user WHERE id=#{admin} AND merchant_id=#{merchant}")
+    String operatorName(long admin,long merchant);
+
+    @org.apache.ibatis.annotations.Insert("""
+        INSERT INTO business_event(merchant_id,user_id,admin_id,event_type,target_type,target_id,actor_type,reason,detail,occurred_at)
+        SELECT merchant_id,user_id,#{admin},'SETTLEMENT_REVISED','VISIT',id,'ADMIN',#{reason},
+               JSON_OBJECT('version',#{version},'refundPaymentId',#{refund}),UTC_TIMESTAMP(3) FROM visit_session WHERE id=#{visit}
+        """)
+    int auditSettlement(long visit,long admin,long version,String reason,Long refund);
+
+    @org.apache.ibatis.annotations.Insert("""
+        INSERT INTO review_task(merchant_id,store_id,user_id,visit_id,category,business_key,evidence)
+        SELECT merchant_id,store_id,user_id,id,'OVERTIME_REFUND',CONCAT('OT_REFUND:',id,':',#{version}),
+               JSON_OBJECT('version',#{version},'refundDueCent',#{amount}) FROM visit_session WHERE id=#{visit}
+        """)
+    int reviewOverpayment(long visit,long version,long amount);
     /** 8.4 确认入场后订单进入使用中（提前入场也按实际使用记录）。 */
     @Update("UPDATE booking_order SET status = 'IN_USE' WHERE id = #{id} AND status = 'RESERVED'")
     int markOrderInUse(long id);

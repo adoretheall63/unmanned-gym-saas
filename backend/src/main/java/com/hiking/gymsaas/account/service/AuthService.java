@@ -12,6 +12,9 @@ public interface AuthService {
     AuthViews.CustomerProfile renameCustomer(String key, AuthRequests.Nickname request);
     AuthViews.CustomerProfile bindPhone(String key, AuthRequests.PhoneBinding request);
     AuthViews.CustomerProfile unbindPhone(String key);
+    AuthViews.PhoneChallenge phoneChallenge(AuthRequests.PhoneChallenge request, String key,
+                                             String clientAddress);
+    AuthViews.CustomerToken phoneLogin(AuthRequests.PhoneLogin request, String key);
     void changePassword(AuthRequests.ChangePassword request);
     void logout();
 }

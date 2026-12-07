@@ -53,6 +53,8 @@ app:
     dev:
       enabled: ${DEV_AUTH_ENABLED:false}
       key: ${DEV_AUTH_KEY:}
+  phone:
+    lookup-key: ${PHONE_LOOKUP_KEY:}
   wechat:
     app-id: ${WECHAT_APP_ID:}
     app-secret: ${WECHAT_APP_SECRET:}

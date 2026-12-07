@@ -29,7 +29,8 @@ public class ApplicationSecurityConfiguration {
                 .sessionManagement(c -> c.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/admin/auth/login", "/app/auth/wechat-login", "/dev/auth/customer-login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/admin/auth/login", "/app/auth/wechat-login",
+                                "/app/auth/phone-challenges", "/app/auth/phone-login", "/dev/auth/customer-login").permitAll()
                         // 受控开发工具仍需后台身份，Controller 再校验 dev 开关与 X-Dev-Key
                         .requestMatchers("/dev/mock/**").hasAuthority("ADMIN_IDENTITY")
                         .requestMatchers("/dev/**").denyAll()

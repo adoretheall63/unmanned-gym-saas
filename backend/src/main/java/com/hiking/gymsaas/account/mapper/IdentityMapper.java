@@ -60,6 +60,18 @@ public interface IdentityMapper {
             + "phone_verified_at = IF(#{ciphertext,jdbcType=VARCHAR} IS NULL, NULL, UTC_TIMESTAMP(3)) WHERE id = #{id}")
     void setCustomerPhone(@Param("id") long id, @Param("ciphertext") String ciphertext);
 
+    /** §20.2 手机号登录：按不可逆 HMAC 查找既有主体，不按号段猜测。 */
+    @Select("SELECT " + CUSTOMER_COLUMNS + " FROM customer_user WHERE phone_lookup_hmac = #{hmac}")
+    CustomerUser customerByPhoneHmac(@Param("hmac") byte[] hmac);
+
+    /** 新手机号创建纯手机号主体；wx_app_id/openid 为空，不自动合并微信账号。 */
+    @Insert("INSERT INTO customer_user(phone_lookup_hmac, phone_verified_at) VALUES(#{hmac}, UTC_TIMESTAMP(3))")
+    int createPhoneCustomer(@Param("hmac") byte[] hmac);
+
+    /** §2.7 绑定/解绑同步维护登录索引；解绑传 null 清除。 */
+    @Update("UPDATE customer_user SET phone_lookup_hmac = #{hmac,jdbcType=BINARY} WHERE id = #{id}")
+    void setCustomerPhoneLookup(@Param("id") long id, @Param("hmac") byte[] hmac);
+
     @Update("UPDATE admin_user SET password_hash = #{hash}, token_version = token_version + 1 WHERE id = #{id}")
     void changePassword(@Param("id") long id, @Param("hash") String hash);
 

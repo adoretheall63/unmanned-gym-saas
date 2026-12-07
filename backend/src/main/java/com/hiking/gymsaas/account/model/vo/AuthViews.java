@@ -15,5 +15,6 @@ public final class AuthViews {
         @Override public String toString() { return "CustomerToken[credentials=REDACTED]"; }
     }
     public record Accepted(boolean accepted) { }
+    public record PhoneChallenge(String challengeId, int expiresIn, int resendAfterSeconds) { }
     public record Merchant(String id, String name, String status) { }
 }

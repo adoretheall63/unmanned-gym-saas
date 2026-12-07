@@ -88,6 +88,22 @@ public interface BookingMapper {
     int releaseCapacity(@Param("slotId") long slotId, @Param("merchantId") long merchantId,
                         @Param("storeId") long storeId);
 
+    /** 目标订单尚未完成的撤权/开门命令（Q071/Q072）：有则取消转处理中，不先退款释放。 */
+    @Select("SELECT (SELECT COUNT(*) FROM device_operation WHERE order_id = #{orderId} AND user_id = #{userId} "
+            + "AND status IN ('PENDING','RUNNING','UNKNOWN') FOR UPDATE) + "
+            + "(SELECT COUNT(*) FROM access_credential c JOIN credential_window w ON w.credential_id = c.id "
+            + "WHERE c.user_id = #{userId} AND JSON_CONTAINS(w.basis_order_ids, JSON_QUOTE(CAST(#{orderId} AS CHAR))) "
+            + "AND (w.generation = c.generation OR w.generation = c.observed_generation) "
+            + "AND NOT (c.observed_status = 'NOT_GRANTED' OR (c.observed_status = 'REVOKED' "
+            + "AND c.observed_generation <=> c.generation)) FOR UPDATE)")
+    long pendingOrderOperations(@Param("orderId") long orderId, @Param("userId") long userId);
+
+    /** 订单是否已实际使用（有在店记录），用于 6.9 禁止把已使用伪造成未使用。 */
+    @Select("SELECT (SELECT COUNT(*) FROM visit_session WHERE merchant_id = #{merchantId} AND user_id = #{userId} "
+            + "AND last_order_id = #{orderId} FOR UPDATE) + (SELECT COUNT(*) FROM visit_order "
+            + "WHERE merchant_id = #{merchantId} AND user_id = #{userId} AND order_id = #{orderId} FOR UPDATE)")
+    long inStoreVisitsForOrder(@Param("orderId") long orderId, @Param("merchantId") long merchantId,
+                               @Param("userId") long userId);
     @Select("<script>SELECT id, name FROM store WHERE id IN "
             + "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach></script>")
     List<StoreNameRow> storeNames(@Param("ids") List<Long> ids);

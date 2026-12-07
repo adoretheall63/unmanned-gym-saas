@@ -54,11 +54,7 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
     @Override
     public AccessViews.AccessPoint resolve(String scanCode) {
         CurrentIdentity.customer();
-        var device = mapper.deviceByScanCode(scanCode);
-        if (device == null || !"ENTRY".equals(device.getDirection())
-                || !List.of("ACCESS", "LOCK").contains(device.getDeviceType())) {
-            throw new BusinessException(ErrorCode.NOT_FOUND);
-        }
+        var device = entryDevice(scanCode);
         var store = mapper.store(device.getStoreId());
         var merchant = mapper.merchant(device.getMerchantId());
         if (store == null || merchant == null || !"ACTIVE".equals(merchant.getStatus())
@@ -67,7 +63,16 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
         }
         return new AccessViews.AccessPoint(device.getId().toString(), device.getStoreId().toString(),
                 device.getMerchantId().toString(), device.getName(), device.getDirection(), device.getProvider(),
-                device.getOnlineStatus(), "MOCK".equals(device.getProvider()));
+                device.getOnlineStatus(), DeviceRules.supportsRemoteOpen(device.getCapabilities()));
+    }
+
+    private Device entryDevice(String scanCode) {
+        var device = mapper.deviceByScanCode(scanCode);
+        if (device == null || !"ENTRY".equals(device.getDirection())
+                || !List.of("ACCESS", "LOCK").contains(device.getDeviceType())) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        return device;
     }
 
     @Override
@@ -84,11 +89,13 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                     }
                     var order = mapper.lockOrder(id, userId);
                     if (order == null) throw new BusinessException(ErrorCode.NOT_FOUND);
-                    var device = mapper.deviceByScanCode(input.scanCode());
-                    if (device == null) throw new BusinessException(ErrorCode.NOT_FOUND);
+                    var device = entryDevice(input.scanCode());
                     // 扫码入口必须匹配订单门店
                     if (!device.getStoreId().equals(order.getStoreId())) {
                         throw new BusinessException(ErrorCode.NOT_FOUND);
+                    }
+                    if (!DeviceRules.supportsRemoteOpen(device.getCapabilities())) {
+                        throw new BusinessException(ErrorCode.CAPABILITY_UNSUPPORTED);
                     }
                     var store = mapper.store(order.getStoreId());
                     var merchant = mapper.merchant(order.getMerchantId());
@@ -99,9 +106,16 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                         throw new BusinessException(ErrorCode.STATE_CONFLICT);
                     }
                     // Q059：同订单已有未决/成功可消费任务，直接返回原任务
-                    var existing = mapper.existingOpenOperation(id, userId);
+                    var cutoff = now.minusMinutes(DeviceRules.CONFIRM_WINDOW_MINUTES);
+                    var existing = mapper.existingOpenOperation(id, userId, cutoff);
                     if (existing != null) {
                         return new IdempotencyService.Outcome<>(202, view(existing, order, device, store, now));
+                    }
+                    // 失败任务可安全重试：旧 FAILED 置 SUPERSEDED，新任务使用新业务键，
+                    // 唯一键 uk_open_order_unresolved 仍保证同一订单最多一个未决 OPEN。
+                    var failed = mapper.latestFailedOpenOperation(id, userId, device.getId());
+                    if (failed != null && mapper.supersedeFailedOpen(failed.getId()) != 1) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
                     }
 
                     var operation = new DeviceOperation();
@@ -112,7 +126,8 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                     operation.setOrderId(id);
                     operation.setOperationNo(DeviceRules.operationNo(now));
                     operation.setAction("OPEN");
-                    operation.setBusinessKey("OPEN:" + id + ":" + device.getId());
+                    operation.setBusinessKey("OPEN:" + id + ":" + device.getId() + ":"
+                            + operation.getOperationNo());
                     operation.setStatus("PENDING");
                     operation.setAttempts(0L);
                     operation.setNextAttemptAt(now);
@@ -121,7 +136,7 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                     try {
                         operations.insert(operation);
                     } catch (DuplicateKeyException ex) {
-                        var raced = mapper.existingOpenOperation(id, userId);
+                        var raced = mapper.existingOpenOperation(id, userId, cutoff);
                         if (raced == null) throw new BusinessException(ErrorCode.STATE_CONFLICT);
                         return new IdempotencyService.Outcome<>(202, view(raced, order, device, store, now));
                     }

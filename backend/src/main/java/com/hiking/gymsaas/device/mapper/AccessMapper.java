@@ -62,16 +62,30 @@ public interface AccessMapper {
 
     /** 同订单未决/已成功的 OPEN 任务：直接返回，不因换幂等键重复开门（Q059）。 */
     @Select("SELECT * FROM device_operation WHERE order_id = #{orderId} AND user_id = #{userId} "
-            + "AND action = 'OPEN' AND status IN ('PENDING','RUNNING','SUCCEEDED','UNKNOWN') "
+            + "AND action = 'OPEN' AND (status IN ('PENDING','RUNNING','UNKNOWN') "
+            + "OR (status = 'SUCCEEDED' AND entry_visit_guard IS NULL AND executed_at > #{cutoff})) "
             + "ORDER BY id DESC LIMIT 1 FOR UPDATE")
     @Results(id = "operationRow", value = {
             @Result(column = "request_summary", property = "requestSummary", typeHandler = JacksonTypeHandler.class),
             @Result(column = "result_summary", property = "resultSummary", typeHandler = JacksonTypeHandler.class)})
-    DeviceOperation existingOpenOperation(@Param("orderId") long orderId, @Param("userId") long userId);
+    DeviceOperation existingOpenOperation(@Param("orderId") long orderId, @Param("userId") long userId,
+                                          @Param("cutoff") java.time.LocalDateTime cutoff);
 
     @Select("SELECT * FROM device_operation WHERE id = #{id}")
     @ResultMap("operationRow")
     DeviceOperation operation(long id);
+
+    /** 同订单最近一次失败 OPEN 任务：确认未执行后允许生成新的重试任务。 */
+    @Select("SELECT * FROM device_operation WHERE order_id = #{orderId} AND user_id = #{userId} "
+            + "AND action = 'OPEN' AND device_id = #{deviceId} AND status = 'FAILED' "
+            + "ORDER BY id DESC LIMIT 1 FOR UPDATE")
+    @ResultMap("operationRow")
+    DeviceOperation latestFailedOpenOperation(@Param("orderId") long orderId, @Param("userId") long userId,
+                                              @Param("deviceId") long deviceId);
+
+    /** 失败任务被新一轮重试取代：只有仍为 FAILED 时才转换，保证并发重试单一赢家。 */
+    @Update("UPDATE device_operation SET status = 'SUPERSEDED' WHERE id = #{id} AND status = 'FAILED'")
+    int supersedeFailedOpen(long id);
 
     @Select("SELECT blocked FROM merchant_customer WHERE merchant_id = #{merchantId} AND user_id = #{userId}")
     Boolean blockedCustomer(@Param("merchantId") long merchantId, @Param("userId") long userId);

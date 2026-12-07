@@ -99,6 +99,119 @@ class FoundationIntegrationTest {
 
     @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
+    @Autowired com.hiking.gymsaas.booking.service.impl.OrderExpiryService expiry;
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"LAST", "SHARED", "UNKNOWN", "ROLLBACK", "NEVER_GRANTED", "STALE"})
+    void cancellationRecalculatesCredentialTarget(String scenario) throws Exception {
+        long store = insertStore(merchantA);
+        jdbc.update("UPDATE store SET status='OPEN' WHERE id=?", store);
+        String customer = customerLogin("CUSTOMER_A");
+        var start = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusDays(2).withNano(0);
+        boolean shared = scenario.equals("SHARED");
+        // Each case uses the same fixture customer, so choose disjoint store slots.
+        start = start.toLocalDate().atStartOfDay().plusHours(List.of("LAST","SHARED","UNKNOWN","ROLLBACK","NEVER_GRANTED","STALE").indexOf(scenario) * 4L);
+        long order = paidOrder(customer, store, start.plusHours(1));
+        long user = jdbc.queryForObject("SELECT user_id FROM booking_order WHERE id=?", Long.class, order);
+        var basis = new ArrayList<String>();
+        basis.add(Long.toString(order));
+        if (shared) {
+            basis.add(Long.toString(paidOrder(customer, store, start)));
+            basis.add(Long.toString(paidOrder(customer, store, start.plusHours(2))));
+        }
+        jdbc.update("INSERT INTO device(merchant_id,store_id,name,device_type,direction,provider,provider_account_ref,"
+                + "provider_device_id,capabilities,mock_scenario) VALUES(?,?,'test','ACCESS','ENTRY','MOCK',?,?,JSON_OBJECT(),?)",
+                merchantA, store, prefix, prefix, scenario.equals("STALE") ? "DELAYED_EVENT" :
+                        scenario.equals("UNKNOWN") ? "EXECUTED_TIMEOUT" : "SUCCESS");
+        long device = jdbc.queryForObject("SELECT id FROM device WHERE store_id=?", Long.class, store);
+        jdbc.update("INSERT INTO access_credential(merchant_id,store_id,user_id,device_id,credential_type,generation,"
+                + "observed_generation,observed_status) VALUES(?,?,?,?,'QR',1,1,'ACTIVE')", merchantA, store, user, device);
+        long credential = jdbc.queryForObject("SELECT id FROM access_credential WHERE device_id=?", Long.class, device);
+        boolean neverGranted = scenario.equals("NEVER_GRANTED");
+        if (neverGranted) {
+            jdbc.update("UPDATE access_credential SET observed_generation=NULL,observed_status='NOT_GRANTED' WHERE id=?", credential);
+        }
+        jdbc.update("INSERT INTO credential_window(merchant_id,store_id,user_id,credential_id,generation,valid_from,valid_to,"
+                + "basis_order_ids) VALUES(?,?,?,?,1,?,?,?)", merchantA, store, user, credential,
+                start.plusHours(shared ? 0 : 1), start.plusHours(shared ? 3 : 2), json.writeValueAsString(basis));
+        String path = "/app/orders/" + order + "/cancellation";
+        String actor = customer;
+        Map<String,String> input = Map.of("reason", "test cancellation");
+        if (shared) {
+            jdbc.update("INSERT INTO review_task(merchant_id,store_id,user_id,order_id,category,business_key,evidence) "
+                    + "VALUES(?,?,?,?,'OTHER',?,JSON_OBJECT())", merchantA, store, user, order, prefix);
+            long task = jdbc.queryForObject("SELECT id FROM review_task WHERE business_key=?", Long.class, prefix);
+            path = "/admin/orders/" + order + "/cancellation";
+            actor = tokenA;
+            input = Map.of("reason","test cancellation","reviewTaskId",Long.toString(task));
+        }
+        mvc.perform(post(path).header("Authorization", bearer(actor)).header("Idempotency-Key",prefix+"-cancel")
+                .contentType("application/json").content(json.writeValueAsString(input)))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.status").value(neverGranted ? "CANCELLED" : "CANCEL_PENDING"));
+        assertEquals(2L, jdbc.queryForObject("SELECT generation FROM access_credential WHERE id=?", Long.class, credential));
+        assertEquals(neverGranted ? 1 : 0, refundCount(order));
+        long slot = jdbc.queryForObject("SELECT slot_id FROM booking_order WHERE id=?",Long.class,order);
+        if (scenario.equals("ROLLBACK")) {
+            jdbc.update("UPDATE store_slot SET reserved_count=0 WHERE id=?",slot);
+            assertThrows(BusinessException.class, expiry::resumeCancellations);
+            assertEquals(0,refundCount(order));
+            assertEquals("RETURN_PENDING", jdbc.queryForObject("SELECT cancel_stage FROM booking_order WHERE id=?", String.class, order));
+            assertEquals("CANCEL_PENDING",jdbc.queryForObject("SELECT status FROM booking_order WHERE id=?",String.class,order));
+            jdbc.update("UPDATE store_slot SET reserved_count=1 WHERE id=?",slot);
+        }
+        if (scenario.equals("UNKNOWN")) {
+            jdbc.update("UPDATE booking_order SET cancel_requested_at=UTC_TIMESTAMP(3)-INTERVAL 6 MINUTE WHERE id=?", order);
+        }
+        if (scenario.equals("STALE")) {
+            jdbc.update("UPDATE device_operation SET status='SUCCEEDED',executed_at=UTC_TIMESTAMP(3) WHERE order_id=?", order);
+            jdbc.update("UPDATE access_credential SET observed_status='REVOKED',observed_generation=1 WHERE id=?", credential);
+            expiry.resumeCancellations();
+            assertEquals(0, refundCount(order));
+            assertEquals("CANCEL_PENDING",jdbc.queryForObject("SELECT status FROM booking_order WHERE id=?",String.class,order));
+            jdbc.update("UPDATE access_credential SET observed_generation=2 WHERE id=?", credential);
+        }
+        expiry.resumeCancellations();
+        expiry.resumeCancellations();
+        boolean unknown = scenario.equals("UNKNOWN");
+        if (unknown) {
+            assertEquals("UNKNOWN", jdbc.queryForObject("SELECT status FROM device_operation WHERE order_id=?", String.class, order));
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM review_task WHERE order_id=? AND category='REVOKE_UNKNOWN'", Integer.class, order));
+        }
+        assertEquals(unknown ? "CANCEL_PENDING" : "CANCELLED",
+                jdbc.queryForObject("SELECT status FROM booking_order WHERE id=?",String.class,order));
+        assertEquals(unknown ? 1 : 0, jdbc.queryForObject("SELECT reserved_count FROM store_slot WHERE id=?",Integer.class,slot));
+        assertEquals(unknown ? 0 : 1, refundCount(order));
+        assertEquals(neverGranted ? "NOT_GRANTED" : shared || unknown ? "ACTIVE" : "REVOKED",
+                jdbc.queryForObject("SELECT observed_status FROM access_credential WHERE id=?",String.class,credential));
+        if (shared) {
+            assertEquals(List.of(start,start.plusHours(2)), jdbc.queryForList(
+                    "SELECT valid_from FROM credential_window WHERE credential_id=? AND generation=2 ORDER BY valid_from",
+                    java.time.LocalDateTime.class,credential));
+            assertEquals(List.of(start.plusHours(1),start.plusHours(3)),jdbc.queryForList(
+                    "SELECT valid_to FROM credential_window WHERE credential_id=? AND generation=2 ORDER BY valid_from",
+                    java.time.LocalDateTime.class,credential));
+            assertEquals("RESOLVED",jdbc.queryForObject("SELECT status FROM review_task WHERE business_key=?",String.class,prefix));
+        }
+    }
+
+    private long paidOrder(String customer,long store,java.time.LocalDateTime start) throws Exception {
+        jdbc.update("INSERT INTO store_slot(merchant_id,store_id,start_at,end_at,capacity,price_cent) VALUES(?,?,?,?,10,1000)",
+                merchantA,store,start,start.plusHours(1));
+        long slot=jdbc.queryForObject("SELECT id FROM store_slot WHERE store_id=? AND start_at=?",Long.class,store,start);
+        var response=mvc.perform(post("/app/orders").header("Authorization",bearer(customer))
+                .header("Idempotency-Key",prefix+"-book-"+slot).contentType("application/json")
+                .content(json.writeValueAsString(Map.of("slotId",Long.toString(slot),"benefitType","TIME_FEE"))))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        long order=json.readTree(response.getContentAsString()).at("/data/id").asLong();
+        mvc.perform(post("/app/orders/"+order+"/mock-payment").header("Authorization",bearer(customer))
+                .header("Idempotency-Key",prefix+"-pay-"+slot)).andExpect(status().isOk());
+        return order;
+    }
+
+    private int refundCount(long order) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM payment_record WHERE order_id=? AND kind='REFUND'",Integer.class,order);
+    }
+
     @Test
     void bookingEnforcesWindowAndReadsCurrentEligibility() throws Exception {
         long store = insertStore(merchantA);

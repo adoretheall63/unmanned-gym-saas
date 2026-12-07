@@ -246,7 +246,12 @@ public class CardServiceImpl implements CardService {
                                 view(card, now), null,
                                 cards.refundPayments(id).stream().map(this::paymentView).toList(), List.of()));
                     }
-                    // 已使用/冻结/事实不确定 → 转人工复核，退款在复核后由后台建立
+                    // 已使用/冻结/事实不确定 → 转人工复核，退款在复核后由后台建立。
+                    // 业务键带轮次：被拒绝后可重新申请，同一轮仍由幂等键保证不重复建单。
+                    long round = reviewTasks.selectCount(new LambdaQueryWrapper<ReviewTaskEntity>()
+                            .eq(ReviewTaskEntity::getMerchantId, card.getMerchantId())
+                            .eq(ReviewTaskEntity::getMemberCardId, card.getId())
+                            .eq(ReviewTaskEntity::getCategory, "CARD_REFUND")) + 1;
                     card.setStatus("REFUND_PENDING");
                     card.setRefundRequestedAt(now);
                     cards.updateById(card);
@@ -255,11 +260,12 @@ public class CardServiceImpl implements CardService {
                     task.setUserId(card.getUserId());
                     task.setMemberCardId(card.getId());
                     task.setCategory("CARD_REFUND");
-                    task.setBusinessKey("CARD_REFUND_REVIEW:" + card.getId());
+                    task.setBusinessKey(CardRules.refundReviewKey(card.getId(), round));
                     task.setStatus("OPEN");
                     task.setEvidence(json.valueToTree(Map.of(
                             "timeReliability", "UNRELIABLE", "note", input.reason(),
                             "cardId", card.getId(), "purchaseNo", card.getPurchaseNo(),
+                            "refundRound", round,
                             "remainingCount", card.getRemainingCount() == null ? 0 : card.getRemainingCount())));
                     reviewTasks.insert(task);
                     return new IdempotencyService.Outcome<>(202, new CardViews.RefundResult(
@@ -275,7 +281,9 @@ public class CardServiceImpl implements CardService {
         if (card == null) throw new BusinessException(ErrorCode.NOT_FOUND);
         var task = reviewTasks.selectOne(new LambdaQueryWrapper<ReviewTaskEntity>()
                 .eq(ReviewTaskEntity::getMerchantId, card.getMerchantId())
-                .eq(ReviewTaskEntity::getBusinessKey, "CARD_REFUND_REVIEW:" + id)
+                .eq(ReviewTaskEntity::getMemberCardId, id)
+                .eq(ReviewTaskEntity::getCategory, "CARD_REFUND")
+                .orderByDesc(ReviewTaskEntity::getId)
                 .last("LIMIT 1"));
         List<String> blocking = cards.pendingOrderIds(id).stream().map(String::valueOf).toList();
         return new CardViews.RefundResult(view(card, cards.lockedNow()),

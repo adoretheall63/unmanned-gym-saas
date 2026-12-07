@@ -95,9 +95,8 @@ public class MediaServiceImpl implements MediaService {
 
     private MediaViews.VideoAuthorization authorization(Device device, String mode, LocalDateTime start,
                                                         LocalDateTime end) {
+        String url = MediaRules.authorizationUrl(device, mode);
         LocalDateTime now = media.lockedNow();
-        boolean mock = "MOCK".equals(device.getProvider());
-        String url = mock ? "mock://" + mode.toLowerCase() + "/" + device.getId() : "unverified://ezviz/" + device.getId();
         return new MediaViews.VideoAuthorization(device.getId().toString(), mode, device.getProvider(),
                 at(now.plus(MediaRules.AUTHORIZATION_TTL)), MediaRules.authorizationId(), url,
                 null, at(start), at(end));

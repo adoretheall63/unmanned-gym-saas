@@ -174,7 +174,7 @@ public class ReportServiceImpl implements ReportService {
         Map<String, Object> pay = paymentSummary(merchantId, store, from, to);
         long receipt = num(pay, "receipt");
         long refund = num(pay, "refund");
-        long paying = reports.payingOrderUnion(merchantId, from, to)
+        long paying = reports.payingOrderUnion(merchantId, store, from, to)
                 + (store == null ? reports.payingCards(merchantId, from, to) : 0);
         Map<String, Object> visit = reports.visitStats(merchantId, store, from, to);
         long entered = num(visit, "entered");

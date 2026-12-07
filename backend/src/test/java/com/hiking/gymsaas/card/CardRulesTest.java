@@ -87,4 +87,11 @@ class CardRulesTest {
         card.setRemainingCount(null);
         assertFalse(CardRules.canCompensate(card, 1));
     }
+
+    @Test
+    void refundReviewKeyChangesPerRound() {
+        assertEquals("CARD_REFUND_REVIEW:9:1", CardRules.refundReviewKey(9L, 1));
+        assertNotEquals(CardRules.refundReviewKey(9L, 1), CardRules.refundReviewKey(9L, 2));
+        assertEquals("CARD_REFUND_REVIEW:9:3", CardRules.refundReviewKey(9L, 3));
+    }
 }

@@ -9,6 +9,9 @@ public enum ErrorCode {
     NOT_FOUND(HttpStatus.NOT_FOUND, "资源不存在或不可访问"),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "不支持该请求方式"),
     STATE_CONFLICT(HttpStatus.CONFLICT, "当前状态不允许该操作"),
+    VERSION_CONFLICT(HttpStatus.CONFLICT, "结算版本已变化"),
+    OPERATION_UNCERTAIN(HttpStatus.CONFLICT, "开门回执待核实，请查询操作结果"),
+    CAPABILITY_UNSUPPORTED(HttpStatus.UNPROCESSABLE_ENTITY, "设备未验证该能力"),
     IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "同一幂等键的请求内容不一致"),
     ETAG_MISMATCH(HttpStatus.PRECONDITION_FAILED, "配置已变化，请刷新后重试"),
     PRECONDITION_REQUIRED(HttpStatus.PRECONDITION_REQUIRED, "缺少并发更新前置条件"),
@@ -29,6 +32,9 @@ public enum ErrorCode {
     MERCHANT_BLOCKED(HttpStatus.FORBIDDEN, "该商家已限制本人预约"),
     BOOKING_RESTRICTED(HttpStatus.FORBIDDEN, "本人当前被限制在该商家预约"),
     OUTSTANDING_PAYMENT(HttpStatus.FORBIDDEN, "本人在该商家存在待缴费用"),
+    ORDER_ALREADY_USED(HttpStatus.CONFLICT, "订单已实际使用，不能按未使用取消"),
+    WALLET_INSUFFICIENT_BALANCE(HttpStatus.CONFLICT, "钱包余额不足"),
+    REFUND_EXCEEDS_PAID(HttpStatus.CONFLICT, "退款金额超过剩余可退"),
     DEPENDENCY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "依赖服务暂不可用"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "服务暂不可用");
 

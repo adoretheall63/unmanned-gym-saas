@@ -24,11 +24,13 @@ public interface VisitService {
     VisitViews.Visit adminDetail(String visitId);
 
     /** 16.3 ENTRY 事件自动入场（Q049）：明确关联用户/订单/入口方向才创建到店。 */
-    VisitViews.Visit confirmDeviceEntry(long userId, long orderId, long deviceId, LocalDateTime occurredAt);
+    VisitViews.Visit confirmDeviceEntry(long userId, long orderId, long deviceId, long eventId, LocalDateTime occurredAt);
 
     /** 查询某用户在某店的当前到店（16.3 EXIT 事件匹配用，不校验调用者身份）。 */
     VisitViews.Visit findActive(long userId, long storeId);
 
+    boolean consumeOpenReceipt(long operationId, Long eventId);
+
     /** 16.3 EXIT 事件自动离场（Q052）：与结束按钮并发只结束一次。 */
-    VisitViews.FinishResult finishDeviceVisit(long visitId, LocalDateTime exitAt);
+    VisitViews.FinishResult finishDeviceVisit(long visitId,long orderId,LocalDateTime exitAt);
 }

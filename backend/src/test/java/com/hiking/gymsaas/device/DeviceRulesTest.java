@@ -8,13 +8,22 @@ import org.junit.jupiter.api.Test;
 
 /** 门禁规则纯函数：开门窗口、确认入场窗口、重试与命令号格式。 */
 class DeviceRulesTest {
+    @Test
+    void requiresAnExplicitRemoteOpenCapability() {
+        var capabilities = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+        assertFalse(DeviceRules.supportsRemoteOpen(null));
+        assertFalse(DeviceRules.supportsRemoteOpen(capabilities));
+        assertFalse(DeviceRules.supportsRemoteOpen(capabilities.put("remoteOpen", "true")));
+        assertTrue(DeviceRules.supportsRemoteOpen(capabilities.put("remoteOpen", true)));
+    }
+
     private static final LocalDateTime START = LocalDateTime.of(2026, 11, 25, 10, 0);
     private static final LocalDateTime END = LocalDateTime.of(2026, 11, 25, 11, 0);
 
     @Test
-    void openWindowStartsThirtyMinutesEarlyAndEndsAtSlotEnd() {
-        assertTrue(DeviceRules.openWindow(START.minusMinutes(30), START, END));
-        assertFalse(DeviceRules.openWindow(START.minusMinutes(31), START, END));
+    void openWindowStartsFiveMinutesEarlyAndEndsAtSlotEnd() {
+        assertTrue(DeviceRules.openWindow(START.minusMinutes(5), START, END));
+        assertFalse(DeviceRules.openWindow(START.minusMinutes(5).minusNanos(1), START, END));
         assertTrue(DeviceRules.openWindow(START.plusMinutes(30), START, END));
         assertFalse(DeviceRules.openWindow(END, START, END));
         assertFalse(DeviceRules.openWindow(START, null, END));

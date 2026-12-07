@@ -9,6 +9,7 @@ public enum ErrorCode {
     NOT_FOUND(HttpStatus.NOT_FOUND, "资源不存在或不可访问"),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "不支持该请求方式"),
     STATE_CONFLICT(HttpStatus.CONFLICT, "当前状态不允许该操作"),
+    OPERATION_UNCERTAIN(HttpStatus.CONFLICT, "开门回执待核实，请查询操作结果"),
     CAPABILITY_UNSUPPORTED(HttpStatus.UNPROCESSABLE_ENTITY, "设备未验证该能力"),
     IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "同一幂等键的请求内容不一致"),
     ETAG_MISMATCH(HttpStatus.PRECONDITION_FAILED, "配置已变化，请刷新后重试"),

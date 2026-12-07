@@ -42,9 +42,12 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
     private final DeviceOperationMapper operations;
     private final IdempotencyService idempotency;
     private final ObjectMapper json;
+    private final com.hiking.gymsaas.visit.service.VisitService visits;
 
     public DeviceAccessServiceImpl(AccessMapper mapper, DeviceOperationMapper operations,
-                                   IdempotencyService idempotency, ObjectMapper json) {
+                                   IdempotencyService idempotency, ObjectMapper json,
+                                   com.hiking.gymsaas.visit.service.VisitService visits) {
+        this.visits = visits;
         this.mapper = mapper;
         this.operations = operations;
         this.idempotency = idempotency;
@@ -80,8 +83,19 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
             AccessRequests.OpenRequest input, String key) {
         long id = Ids.parse(orderId);
         long userId = CurrentIdentity.customer().id();
+        boolean defaultEntry = "DEFAULT_ENTRY".equals(input.mode());
+        if (defaultEntry ? input.scanCode() != null : input.scanCode() == null || input.scanCode().isBlank()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR);
+        }
+        var consent = input.startVisitOnSuccess();
+        if (consent != null && !consent.isNull() && !consent.isBoolean()) throw new BusinessException(ErrorCode.VALIDATION_ERROR);
+        boolean auto = consent != null && consent.booleanValue();
+        var intent = new java.util.LinkedHashMap<String,Object>();
+        if (defaultEntry) intent.put("mode","DEFAULT_ENTRY");
+        else intent.put("scanCode",input.scanCode());
+        if (auto) intent.put("startVisitOnSuccess",true);
         return idempotency.execute("requestOpen", "POST",
-                "/api/v1/app/orders/" + id + "/open-requests", key, Map.<String, Object>of("scanCode", input.scanCode()),
+                "/api/v1/app/orders/" + id + "/open-requests", key, intent,
                 AccessViews.Operation.class, () -> {
                     var probe = mapper.orderForRead(id);
                     if (probe == null || !probe.getUserId().equals(userId)) {
@@ -90,11 +104,13 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                     mapper.lockCustomer(userId);
                     Integer capacity=mapper.lockOpenStore(probe.getStoreId());
                     if (capacity==null || mapper.otherActiveStore(userId,probe.getStoreId())!=null ||
+                            mapper.otherPendingEntry(userId,probe.getStoreId())!=null ||
                             mapper.occupancy(probe.getStoreId()).size()+mapper.pendingOpen(probe.getStoreId(),id).size()>=capacity) {
                         throw new BusinessException(ErrorCode.STATE_CONFLICT);
                     }
                     var order = mapper.lockOrder(id, userId);
                     if (order == null) throw new BusinessException(ErrorCode.NOT_FOUND);
+                    if (defaultEntry) throw new BusinessException(ErrorCode.CAPABILITY_UNSUPPORTED);
                     var device = entryDevice(input.scanCode());
                     // 扫码入口必须匹配订单门店
                     if (!device.getStoreId().equals(order.getStoreId())) {
@@ -107,9 +123,10 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                     var merchant = mapper.merchant(order.getMerchantId());
                     LocalDateTime now = mapper.lockedNow();
                     boolean admissionAllowed = admissionAllowed(order, store, merchant);
+                    var grant = mapper.activeGrant(order.getStoreId(),userId,id,device.getId(),now);
                     if (!"RESERVED".equals(order.getStatus()) || !admissionAllowed
                             || !DeviceRules.openWindow(now, order.getStartAt(), order.getEndAt())
-                            || mapper.activeGrant(order.getStoreId(),userId,id,device.getId(),now)==null) {
+                            || grant == null) {
                         throw new BusinessException(ErrorCode.STATE_CONFLICT);
                     }
                     // Q059：同订单已有未决/成功可消费任务，直接返回原任务
@@ -137,9 +154,13 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                             + operation.getOperationNo());
                     operation.setStatus("PENDING");
                     operation.setAttempts(0L);
+                    operation.setAcceptedAt(now);
+                    operation.setCredentialId(grant.getId());
+                    operation.setGeneration(grant.getGeneration());
                     operation.setNextAttemptAt(now);
                     operation.setRequestSummary(json.valueToTree(Map.of(
-                            "provider", device.getProvider(), "mockScenario", device.getMockScenario())));
+                            "provider", device.getProvider(), "mockScenario", device.getMockScenario(),
+                            "startVisitOnSuccess", auto)));
                     try {
                         operations.insert(operation);
                     } catch (DuplicateKeyException ex) {
@@ -230,7 +251,12 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
     private void applyMockScenario(DeviceOperation operation, Device device, LocalDateTime now) {
         if (!"MOCK".equals(device.getProvider())) return;
         switch (device.getMockScenario() == null ? "SUCCESS" : device.getMockScenario()) {
-            case "SUCCESS" -> operations.markSucceeded(operation.getId(), now, "{\"mock\":\"SUCCESS\"}");
+            case "SUCCESS" -> {
+                if (operations.markSucceeded(operation.getId(), now, now, "{\"mock\":\"SUCCESS\"}") != 1)
+                    throw new IllegalStateException("Missing Mock OPEN operation");
+                if (operation.requestedAutoEntry() && !visits.consumeOpenReceipt(operation.getId(), null))
+                    throw new BusinessException(ErrorCode.STATE_CONFLICT);
+            }
             case "FAILURE" -> operations.markFailed(operation.getId(), now, "MOCK_FAILURE", "模拟设备执行失败",
                     "{\"mock\":\"FAILURE\"}");
             default -> { /* EXECUTED_TIMEOUT/DELAYED_EVENT/OFFLINE_RECOVERY 保留 PENDING，等 Mock 事件注入 */ }
@@ -249,18 +275,26 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
         if (operation == null) throw new BusinessException(ErrorCode.NOT_FOUND);
         boolean admissionAllowed = order != null && store != null
                 && admissionAllowed(order, store, mapper.merchant(order.getMerchantId()));
-        boolean canConfirm = order != null && device!=null
+        boolean canConfirm = !operation.requestedAutoEntry() && operation.getEntryVisitGuard()==null && order != null && device!=null
                 && mapper.activeGrant(order.getStoreId(),order.getUserId(),order.getId(),device.getId(),now)!=null
                 && DeviceRules.canConfirmEntry(operation.getStatus(), order.getStatus(), operation.getExecutedAt(),
                         order.getStartAt(), order.getEndAt(), admissionAllowed, now);
         boolean retryAllowed = order != null
                 && DeviceRules.retryAllowed(operation.getStatus(), order.getEndAt(), now);
+        Long visitId = operation.getEntryVisitGuard();
+        String autoState = "NOT_REQUESTED";
+        if (operation.requestedAutoEntry()) {
+            if (visitId != null) autoState = "STARTED";
+            else if (List.of("PENDING","RUNNING").contains(operation.getStatus())) autoState = "PENDING";
+            else autoState = "REVIEW_REQUIRED";
+        }
         return new AccessViews.Operation(operation.getId().toString(), operation.getOperationNo(),
                 operation.getDeviceId().toString(), operation.getOrderId().toString(), operation.getAction(),
                 operation.getStatus(), device == null ? "MOCK" : device.getProvider(),
                 at(operation.getAcceptedAt()), at(operation.getExecutedAt()), at(operation.getReceivedAt()),
                 operation.getErrorCode(), operation.getErrorMessage(), canConfirm,
-                at(DeviceRules.confirmEntryExpiresAt(operation.getExecutedAt())), retryAllowed);
+                at(DeviceRules.confirmEntryExpiresAt(operation.getExecutedAt())), retryAllowed,
+                visitId == null ? null : visitId.toString(), visitId == null ? null : at(mapper.visitStartedAt(visitId)), autoState);
     }
 
     private OffsetDateTime at(LocalDateTime utc) { return utc == null ? null : utc.atOffset(ZoneOffset.UTC); }

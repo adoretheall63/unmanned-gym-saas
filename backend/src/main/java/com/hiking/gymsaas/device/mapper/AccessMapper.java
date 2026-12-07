@@ -37,7 +37,7 @@ public interface AccessMapper {
     Device device(long id);
 
     @Select("""
-        SELECT c.id FROM access_credential c
+        SELECT c.id,c.generation FROM access_credential c
         JOIN device d ON d.id=c.device_id AND d.status='ACTIVE' AND d.direction='ENTRY' AND d.online_status='ONLINE'
         JOIN credential_window w ON w.credential_id=c.id AND w.generation=c.generation
         WHERE c.store_id=#{store} AND c.user_id=#{user} AND (#{device,jdbcType=BIGINT} IS NULL OR c.device_id=#{device,jdbcType=BIGINT})
@@ -46,7 +46,7 @@ public interface AccessMapper {
           AND JSON_CONTAINS(w.basis_order_ids,JSON_QUOTE(CAST(#{orderId} AS CHAR)))
         ORDER BY c.id LIMIT 1 FOR SHARE
         """)
-    Long activeGrant(long store,long user,long orderId,Long device,java.time.LocalDateTime at);
+    AccessCredential activeGrant(long store,long user,long orderId,Long device,java.time.LocalDateTime at);
 
     @Select("SELECT id FROM customer_user WHERE id=#{id} FOR UPDATE")
     Long lockCustomer(long id);
@@ -59,6 +59,14 @@ public interface AccessMapper {
 
     @Select("SELECT id FROM visit_session WHERE user_id=#{user} AND store_id<>#{store} AND status='IN_STORE' LIMIT 1 FOR UPDATE")
     Long otherActiveStore(long user,long store);
+
+    @Select("""
+        SELECT id FROM device_operation WHERE user_id=#{user} AND store_id<>#{store} AND action='OPEN'
+          AND entry_visit_guard IS NULL AND (status='UNKNOWN' OR
+           (status IN ('PENDING','RUNNING') AND request_summary->>'$.startVisitOnSuccess'='true'))
+        ORDER BY id LIMIT 1 FOR UPDATE
+        """)
+    Long otherPendingEntry(long user,long store);
 
     @Select("""
         SELECT id FROM device_operation WHERE action='OPEN' AND store_id=#{store} AND order_id<>#{orderId}
@@ -105,6 +113,13 @@ public interface AccessMapper {
     @Select("SELECT * FROM device_operation WHERE id = #{id}")
     @ResultMap("operationRow")
     DeviceOperation operation(long id);
+
+    @Select("SELECT * FROM device_operation WHERE id=#{id} FOR UPDATE")
+    @ResultMap("operationRow")
+    DeviceOperation lockOperation(long id);
+
+    @Select("SELECT entry_at FROM visit_session WHERE id=#{visitId}")
+    java.time.LocalDateTime visitStartedAt(long visitId);
 
     /** 同订单最近一次失败 OPEN 任务：确认未执行后允许生成新的重试任务。 */
     @Select("SELECT * FROM device_operation WHERE order_id = #{orderId} AND user_id = #{userId} "

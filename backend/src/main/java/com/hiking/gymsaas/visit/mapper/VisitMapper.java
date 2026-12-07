@@ -77,7 +77,7 @@ public interface VisitMapper extends BaseMapper<VisitSession> {
         JOIN visit_settlement s ON s.visit_id=v.id AND s.status='NOT_READY'
         SET v.entry_source='DEVICE',v.entry_at=#{time},o.used_from=#{time},
             s.calculation_snapshot=JSON_SET(s.calculation_snapshot,'$.entryAt',#{time})
-        WHERE v.id=#{visitId} AND v.status='IN_STORE' AND v.entry_source='SELF_CONFIRM'
+        WHERE v.id=#{visitId} AND v.status='IN_STORE' AND v.entry_source IN ('SELF_CONFIRM','OPEN_CONFIRMED')
         """)
     int correctEntry(long visitId,long orderId,LocalDateTime time);
 

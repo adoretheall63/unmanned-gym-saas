@@ -241,7 +241,7 @@ CREATE TABLE `visit_session` (
   `visit_no` VARCHAR(64) NOT NULL COMMENT '到店业务号',
   `entry_at` DATETIME(3) NOT NULL COMMENT '确认入场时间',
   `exit_at` DATETIME(3) NULL COMMENT '确认离场时间',
-  `entry_source` VARCHAR(32) NOT NULL COMMENT 'DEVICE SELF_CONFIRM MERCHANT_REVIEW',
+  `entry_source` VARCHAR(32) NOT NULL COMMENT 'DEVICE SELF_CONFIRM MERCHANT_REVIEW OPEN_CONFIRMED',
   `exit_source` VARCHAR(32) NULL COMMENT 'DEVICE SELF_CONFIRM MERCHANT_REVIEW',
   `authorized_end_at` DATETIME(3) NOT NULL COMMENT '连续通行末端快照',
   `last_order_id` BIGINT NOT NULL COMMENT '末段订单，决定超时规则',
@@ -260,7 +260,7 @@ CREATE TABLE `visit_session` (
   KEY ix_visit_merchant_entry (merchant_id,entry_at,id),
   KEY ix_visit_session_fk_8 (merchant_id,store_id,user_id,last_order_id),
   CONSTRAINT ck_visit_session_1 CHECK ((status='IN_STORE' AND exit_at IS NULL AND exit_source IS NULL) OR (status='LEFT' AND exit_at IS NOT NULL AND exit_at>=entry_at AND exit_source IS NOT NULL)),
-  CONSTRAINT ck_visit_session_2 CHECK (entry_source IN ('DEVICE','SELF_CONFIRM','MERCHANT_REVIEW')),
+  CONSTRAINT ck_visit_entry_source CHECK (entry_source IN ('DEVICE','SELF_CONFIRM','MERCHANT_REVIEW','OPEN_CONFIRMED')),
   CONSTRAINT ck_visit_session_3 CHECK (exit_source IS NULL OR exit_source IN ('DEVICE','SELF_CONFIRM','MERCHANT_REVIEW')),
   CONSTRAINT ck_visit_session_4 CHECK (authorized_end_at>entry_at),
   CONSTRAINT ck_visit_session_5 CHECK (review_required IN (0,1))

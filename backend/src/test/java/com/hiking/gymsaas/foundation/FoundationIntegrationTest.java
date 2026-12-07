@@ -103,6 +103,75 @@ class FoundationIntegrationTest {
     @Autowired com.hiking.gymsaas.booking.service.impl.OrderExpiryService expiry;
     @Autowired com.hiking.gymsaas.device.service.impl.DevEventServiceImpl deviceEvents;
 
+    private void assertAutoEntry(String source,long order,long store,long user,long entry,long cred,
+                                 String customer,String prefix) throws Exception {
+        String path="/app/orders/"+order+"/open-requests";
+        String events="/dev/mock/devices/"+entry+"/events";
+        if (!source.equals("AUTO_CLOCK"))
+            jdbc.update("UPDATE device SET mock_scenario='DELAYED_EVENT' WHERE id=?",entry);
+        visitHttp("POST",path,customer,Map.of("mode","DEFAULT_ENTRY","startVisitOnSuccess",true),422,false);
+        visitHttp("POST",path,customer,Map.of("scanCode",prefix+"ENTRY","startVisitOnSuccess","true"),400,false);
+        var consent=Map.of("mode","SCAN","scanCode",prefix+"ENTRY","startVisitOnSuccess",true);
+        var op=visitHttp("POST",path,customer,consent,202,false);
+        String id=op.path("id").asText();
+        String query="/app/device-operations/"+id;
+        var confirm=Map.of("orderId",""+order,"operationId",id);
+        if (!source.equals("AUTO_CLOCK")) {
+            assertEquals("PENDING",op.path("autoEntryState").asText());
+            assertTrue(visitHttp("GET",query,customer,null,200,false).path("visitId").isNull());
+            visitHttp("POST","/app/visits",customer,confirm,409,false);
+            assertEquals(0,count("SELECT COUNT(*) FROM visit_session WHERE store_id=?",store));
+            if (source.equals("AUTO_REVOKED")) jdbc.update("UPDATE access_credential SET generation=generation+1 WHERE id=?",cred);
+            if (source.equals("AUTO_DEVICE")) {
+                var entryFact=Map.of("eventKey",prefix+"-entry","eventType","ENTRY","userId",""+user,
+                        "orderId",""+order,"occurredAt",java.time.Instant.now().toString());
+                assertEquals("PROCESSED",visitHttp("POST",events,tokenA,entryFact,202,true).path("processingStatus").asText());
+            }
+            var at=java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            if (source.equals("AUTO_LATE")) at=at.minusSeconds(181);
+            var receipt=Map.of("eventKey",prefix+"-ack","eventType","OPEN_RESULT","operationId",id,
+                    "occurredAt",at.toString(),"result",source.equals("AUTO_FAILED") ? "FAILED" : "SUCCEEDED");
+            if (source.equals("AUTO_RECOVERY")) {
+                // Resume a durable receipt from a worker that stopped before consuming the operation.
+                jdbc.update("""
+                        INSERT INTO device_event(merchant_id,store_id,device_id,dedup_key,event_type,occurred_at,received_at,
+                          payload_summary,processing_status,attempts,lease_until)
+                        VALUES(?,?,?,?,'OPEN_RESULT',?,UTC_TIMESTAMP(3),
+                          JSON_OBJECT('mock',CAST('true' AS JSON),'operationId',?,'result','SUCCEEDED'),
+                          'PROCESSING',1,UTC_TIMESTAMP(3)-INTERVAL 1 SECOND)
+                        """,merchantA,store,entry,prefix+"-ack",java.sql.Timestamp.from(at),id);
+                deviceEvents.recoverEvents();
+            }
+            var evidence=visitHttp("POST",events,tokenA,receipt,202,true);
+            assertTrue(visitHttp("POST",events,tokenA,receipt,202,true).path("duplicate").asBoolean());
+            op=visitHttp("GET",query,customer,null,200,false);
+            if (source.equals("AUTO_REVOKED") || source.equals("AUTO_LATE") || source.equals("AUTO_FAILED")) {
+                assertEquals("REVIEW_REQUIRED",op.path("autoEntryState").asText());
+                assertTrue(op.path("visitId").isNull());
+                assertEquals(0,count("SELECT COUNT(*) FROM visit_session WHERE store_id=?",store));
+                if (!source.equals("AUTO_FAILED")) {
+                    assertEquals("UNMATCHED",evidence.path("processingStatus").asText());
+                    assertEquals(1,count("SELECT COUNT(*) FROM review_task WHERE business_key=CONCAT('DEVICE_EVENT:',?)",evidence.path("eventId").asText()));
+                }
+                return;
+            }
+            assertEquals(at,java.time.Instant.parse(op.path("executedAt").asText()));
+        }
+        assertEquals("SUCCEEDED",op.path("status").asText());
+        assertEquals("STARTED",op.path("autoEntryState").asText());
+        assertFalse(op.path("canConfirmEntry").asBoolean());
+        String visit=op.path("visitId").asText();
+        assertEquals(visit,visitHttp("POST","/app/visits",customer,confirm,201,false).path("id").asText());
+        assertEquals(1,count("SELECT COUNT(*) FROM visit_session WHERE store_id=? AND user_id=? AND entry_source=?",
+                store,user,source.equals("AUTO_DEVICE") ? "DEVICE" : "OPEN_CONFIRMED"));
+        assertEquals(1,count("SELECT COUNT(*) FROM business_event WHERE event_type='OPEN_CONFIRMED' AND target_id=?",visit));
+        var settled=visitHttp("POST","/app/visits/"+visit+"/finish",customer,null,200,false).path("settlement");
+        assertEquals(17,settled.path("baseUsageCent").asLong());
+        assertEquals(983,settled.path("refundCent").asLong());
+        visitHttp("POST","/app/visits/"+visit+"/finish",customer,null,200,false);
+        assertEquals(1,refundCount(order));
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"LAST", "SHARED", "UNKNOWN", "ROLLBACK", "NEVER_GRANTED", "STALE"})
     void cancellationRecalculatesCredentialTarget(String scenario) throws Exception {
@@ -240,7 +309,8 @@ class FoundationIntegrationTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"SELF_CONFIRM","DEVICE","RECOVERY","CONTIGUOUS","MINUTE_REFUND","WALLET","FIXED","SPLIT"})
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"SELF_CONFIRM","DEVICE","RECOVERY","CONTIGUOUS","MINUTE_REFUND","WALLET","FIXED","SPLIT",
+            "AUTO_CLOCK","AUTO_DELAYED","AUTO_LATE","AUTO_REVOKED","AUTO_FAILED","AUTO_DEVICE","AUTO_RECOVERY"})
     void mockVisitContract(String source) throws Exception {
         long store = insertStore(merchantA);
         jdbc.update("UPDATE store SET status='OPEN' WHERE id=?", store);
@@ -292,8 +362,14 @@ class FoundationIntegrationTest {
             jdbc.update("UPDATE payment_record SET amount_cent=200 WHERE order_id=?",first);
             jdbc.update("INSERT INTO payment_record(merchant_id,user_id,payment_no,order_id,business_key,kind,channel,amount_cent,status,completed_at) VALUES(?,?,UUID(),?,UUID(),'RECEIPT','MOCK',800,'SUCCEEDED',UTC_TIMESTAMP(3))",merchantA,user,first);
         }
+        if (source.startsWith("AUTO_")) {
+            assertAutoEntry(source,first,store,user,entry,cred,customer,prefix);
+            return;
+        }
         var open = visitHttp("POST","/app/orders/"+first+"/open-requests",customer,Map.of("scanCode",prefix+"ENTRY"),202,false);
         assertEquals("SUCCEEDED",open.path("status").asText());
+        assertEquals("NOT_REQUESTED",open.path("autoEntryState").asText());
+        assertEquals(0,count("SELECT COUNT(*) FROM visit_session WHERE store_id=?",store));
         var confirm = Map.of("orderId",""+first,"operationId",open.path("id").asText());
         var entryEvent = Map.of("eventType","ENTRY","eventKey",prefix+"-entry","occurredAt",java.time.Instant.now().toString(),
                 "userId",""+user,"orderId",""+first);

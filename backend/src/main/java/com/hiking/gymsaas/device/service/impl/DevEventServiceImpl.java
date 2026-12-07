@@ -203,19 +203,32 @@ public class DevEventServiceImpl implements DevEventService {
         }
             switch (input.eventType()) {
                 case "OPEN_RESULT" -> {
-                    var operation = access.operation(Ids.parse(input.operationId()));
+                    var operation = access.lockOperation(Ids.parse(input.operationId()));
                     if (operation == null || !operation.getDeviceId().equals(event.getDeviceId())
                             || !"OPEN".equals(operation.getAction())) {
                         unmatched(event, "OPEN_RESULT 与命令不匹配");
                         return;
                     }
                     if (!input.result().equals(operation.getStatus())) {
+                        var executed = event.getOccurredAt();
+                        var accepted = operation.getAcceptedAt() == null ? operation.getCreatedAt() : operation.getAcceptedAt();
+                        if (executed.isBefore(accepted) || executed.isAfter(now) || executed.isBefore(now.minusMinutes(2))
+                                || !now.isBefore(accepted.plusMinutes(5))) {
+                            operations.uncertain(operation.getId(),now);
+                            unmatched(event,"开门回执时间待复核");
+                            return;
+                        }
                         int changed = "SUCCEEDED".equals(input.result())
-                                ? operations.markSucceeded(operation.getId(), now, "{\"result\":\"SUCCEEDED\"}")
+                                ? operations.markSucceeded(operation.getId(), executed, now, "{\"result\":\"SUCCEEDED\"}")
                                 : operations.markFailed(operation.getId(), now, "MOCK_FAILURE", "Mock 设备返回失败",
                                         "{\"result\":\"FAILED\"}");
                         if (changed!=1) {
                             unmatched(event,"已有不同命令终态，保留回执复核");
+                            return;
+                        }
+                        if ("SUCCEEDED".equals(input.result()) && operation.requestedAutoEntry()
+                                && !visits.consumeOpenReceipt(operation.getId(),event.getId())) {
+                            unmatched(event,"开门成功，到店授权或在场事实待复核");
                             return;
                         }
                     }

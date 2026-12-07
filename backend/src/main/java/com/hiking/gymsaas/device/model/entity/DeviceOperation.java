@@ -92,6 +92,10 @@ public class DeviceOperation {
     @TableField(value = "request_summary", typeHandler = JacksonTypeHandler.class)
     private JsonNode requestSummary;
 
+    public boolean requestedAutoEntry() {
+        return requestSummary != null && requestSummary.path("startVisitOnSuccess").booleanValue();
+    }
+
     @TableField(value = "result_summary", typeHandler = JacksonTypeHandler.class)
     private JsonNode resultSummary;
 

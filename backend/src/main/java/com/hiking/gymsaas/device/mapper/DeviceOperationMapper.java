@@ -13,10 +13,10 @@ import org.apache.ibatis.annotations.Update;
 @InterceptorIgnore(tenantLine = "true")
 public interface DeviceOperationMapper extends BaseMapper<DeviceOperation> {
 
-    @Update("UPDATE device_operation SET status = 'SUCCEEDED', accepted_at = #{now}, executed_at = #{now}, "
-            + "received_at = #{now}, result_summary = CAST(#{resultSummary} AS JSON) "
+    @Update("UPDATE device_operation SET status = 'SUCCEEDED', executed_at = #{executed}, "
+            + "received_at = #{received}, result_summary = CAST(#{resultSummary} AS JSON) "
             + "WHERE id = #{id} AND status IN ('PENDING','RUNNING')")
-    int markSucceeded(@Param("id") long id, @Param("now") LocalDateTime now,
+    int markSucceeded(@Param("id") long id, @Param("executed") LocalDateTime executed, @Param("received") LocalDateTime received,
                       @Param("resultSummary") String resultSummary);
 
     @Update("UPDATE device_operation SET status = 'FAILED', received_at = #{now}, error_code = #{errorCode}, "
@@ -28,4 +28,15 @@ public interface DeviceOperationMapper extends BaseMapper<DeviceOperation> {
     @Update("UPDATE device_operation SET visit_id = #{visitId}, entry_visit_guard = #{visitId} "
             + "WHERE id = #{id} AND status = 'SUCCEEDED' AND entry_visit_guard IS NULL")
     int bindEntryVisit(@Param("id") long id, @Param("visitId") long visitId);
+
+    @org.apache.ibatis.annotations.Insert("""
+        INSERT INTO business_event(merchant_id,user_id,event_type,target_type,target_id,device_event_id,actor_type,detail,occurred_at)
+        SELECT merchant_id,user_id,'OPEN_CONFIRMED','VISIT',visit_id,#{eventId},'DEVICE',
+               JSON_OBJECT('operationId',id,'generation',generation),executed_at FROM device_operation WHERE id=#{id}
+        """)
+    int auditEntry(long id, Long eventId);
+
+    @Update("UPDATE device_operation SET status='UNKNOWN',received_at=#{received},error_code='OPERATION_UNCERTAIN' "
+            + "WHERE id=#{id} AND status IN ('PENDING','RUNNING')")
+    int uncertain(long id, LocalDateTime received);
 }

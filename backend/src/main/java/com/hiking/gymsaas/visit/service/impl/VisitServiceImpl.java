@@ -93,7 +93,7 @@ public class VisitServiceImpl implements VisitService {
                     access.lockCustomer(userId);
                     var order = access.lockOrder(orderId, userId);
                     if (order == null) throw new BusinessException(ErrorCode.NOT_FOUND);
-                    var operation = access.operation(operationId);
+                    var operation = access.lockOperation(operationId);
                     if (operation == null || !"OPEN".equals(operation.getAction())
                             || !order.getUserId().equals(operation.getUserId())
                             || !order.getId().equals(operation.getOrderId())
@@ -105,6 +105,7 @@ public class VisitServiceImpl implements VisitService {
                         var existing = visits.lockVisit(operation.getEntryVisitGuard());
                         if (existing != null) return new IdempotencyService.Outcome<>(201, view(existing));
                     }
+                    if (operation.requestedAutoEntry()) throw new BusinessException(ErrorCode.OPERATION_UNCERTAIN);
                     LocalDateTime now = access.lockedNow();
                     var store = access.store(order.getStoreId());
                     var merchant = access.merchant(order.getMerchantId());
@@ -201,6 +202,35 @@ public class VisitServiceImpl implements VisitService {
     // ---------- 16.3 设备事件复用 ----------
 
     @Override
+    public boolean consumeOpenReceipt(long operationId, Long eventId) {
+        var operation = access.lockOperation(operationId);
+        if (!operation.requestedAutoEntry() || operation.getEntryVisitGuard() != null) return true;
+        var executed = operation.getExecutedAt();
+        long user = operation.getUserId();
+        access.lockCustomer(user);
+        var order = access.lockOrder(operation.getOrderId(), user);
+        if (!"OPEN".equals(operation.getAction()) || !"SUCCEEDED".equals(operation.getStatus()) || executed == null ||
+                order == null || !DeviceRules.openWindow(executed,order.getStartAt(),order.getEndAt()) ||
+                !admissionAllowed(order,access.store(order.getStoreId()),access.merchant(order.getMerchantId()))) return false;
+        var grant = access.activeGrant(order.getStoreId(),user,order.getId(),operation.getDeviceId(),executed);
+        if (grant == null || !grant.getId().equals(operation.getCredentialId()) ||
+                !grant.getGeneration().equals(operation.getGeneration())) return false;
+        var visit = visits.lockActiveVisit(user, order.getStoreId());
+        if (visit != null) {
+            if (!"IN_USE".equals(order.getStatus()) || !visits.usedOrderIds(visit.getId()).contains(order.getId()) ||
+                    Boolean.TRUE.equals(visit.getReviewRequired()) ||
+                    Duration.between(executed,visit.getEntryAt()).abs().compareTo(Duration.ofMinutes(2))>0) return false;
+        } else {
+            if (!"RESERVED".equals(order.getStatus())) return false;
+            if (!hasCapacity(order)) return false;
+            visit = createVisit(order,"OPEN_CONFIRMED",executed);
+        }
+        if (operations.bindEntryVisit(operationId,visit.getId()) != 1 || operations.auditEntry(operationId,eventId) != 1)
+            throw new IllegalStateException("Could not consume OPEN receipt");
+        return true;
+    }
+
+    @Override
     public VisitViews.Visit confirmDeviceEntry(long userId, long orderId, long deviceId, long eventId,
                                                LocalDateTime occurredAt) {
         booking.lockCustomerUser(userId);
@@ -221,7 +251,7 @@ public class VisitServiceImpl implements VisitService {
             }
             if ("DEVICE".equals(active.getEntrySource()) && active.getEntryAt().equals(occurredAt)) return view(active);
             var settlement = visits.lockSettlement(active.getId());
-            if (!"SELF_CONFIRM".equals(active.getEntrySource()) || settlement == null ||
+            if (!List.of("OPEN_CONFIRMED","SELF_CONFIRM").contains(active.getEntrySource()) || settlement == null ||
                     !"NOT_READY".equals(settlement.getStatus()) || Boolean.TRUE.equals(active.getReviewRequired()) ||
                     Duration.between(active.getEntryAt(), occurredAt).abs().compareTo(Duration.ofMinutes(2)) > 0) {
                 throw new BusinessException(ErrorCode.STATE_CONFLICT);
@@ -271,11 +301,15 @@ public class VisitServiceImpl implements VisitService {
 
     // ---------- 内部 ----------
 
-    private VisitSession createVisit(BookingOrder order, String entrySource, LocalDateTime entryAt) {
+    private boolean hasCapacity(BookingOrder order) {
         Integer capacity = visits.lockCapacity(order.getStoreId());
-        if (capacity == null || access.otherActiveStore(order.getUserId(),order.getStoreId())!=null || visits.occupants(order.getStoreId()).size()+access.pendingOpen(order.getStoreId(),order.getId()).size() >= capacity) {
-            throw new BusinessException(ErrorCode.STATE_CONFLICT);
-        }
+        return capacity != null && access.otherActiveStore(order.getUserId(),order.getStoreId()) == null &&
+                access.otherPendingEntry(order.getUserId(),order.getStoreId()) == null &&
+                visits.occupants(order.getStoreId()).size()+access.pendingOpen(order.getStoreId(),order.getId()).size() < capacity;
+    }
+
+    private VisitSession createVisit(BookingOrder order, String entrySource, LocalDateTime entryAt) {
+        if (!hasCapacity(order)) throw new BusinessException(ErrorCode.STATE_CONFLICT);
         BookingOrder last = order;
         for (var candidate : access.activePaidOrders(order.getUserId(), order.getStoreId())) {
             if (last.getEndAt().equals(candidate.getStartAt())) last = candidate;

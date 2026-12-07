@@ -53,11 +53,20 @@ public interface CancellationMapper {
         INSERT INTO device_operation(merchant_id,store_id,device_id,user_id,order_id,credential_id,operation_no,
           action,generation,business_key,request_summary)
         SELECT c.merchant_id,c.store_id,c.device_id,c.user_id,#{orderId},c.id,UUID(),'SYNC_CREDENTIAL',
-          c.generation,CONCAT('CANCEL_SYNC:',c.id,':',c.generation),JSON_OBJECT('source','ORDER_CANCELLATION',
+          c.generation,CONCAT(IF(#{source}='ORDER_CANCELLATION','CANCEL_SYNC','VISIT_SYNC'),':',c.id,':',c.generation),JSON_OBJECT('source',#{source},
             'provider',d.provider,'mockScenario',d.mock_scenario)
         FROM access_credential c JOIN device d ON d.id=c.device_id WHERE c.id=#{credentialId}
         """)
-    int enqueue(long credentialId,long orderId);
+    int enqueue(long credentialId,long orderId,String source);
+
+    @Select("""
+        SELECT DISTINCT order_id FROM device_operation
+        WHERE action='SYNC_CREDENTIAL' AND status='PENDING'
+          AND request_summary->>'$.source'='VISIT_FINISH' AND request_summary->>'$.provider'='MOCK'
+          AND request_summary->>'$.mockScenario' IN ('SUCCESS','DUPLICATE_EVENT','FAILURE','EXECUTED_TIMEOUT')
+        ORDER BY order_id LIMIT 100
+        """)
+    List<Long> pendingVisitTargets();
 
     // A mock acknowledgement is scoped to the exact current target. Real providers supply their own evidence.
     @Update("""
@@ -67,7 +76,7 @@ public interface CancellationMapper {
           c.observed_generation=c.generation,c.observed_status=IF(EXISTS(SELECT 1 FROM credential_window w
             WHERE w.credential_id=c.id AND w.generation=c.generation),'ACTIVE','REVOKED')
         WHERE op.order_id=#{id} AND op.action='SYNC_CREDENTIAL' AND op.status='PENDING'
-          AND op.request_summary->>'$.source'='ORDER_CANCELLATION' AND op.request_summary->>'$.provider'='MOCK'
+          AND op.request_summary->>'$.source' IN ('ORDER_CANCELLATION','VISIT_FINISH') AND op.request_summary->>'$.provider'='MOCK'
           AND op.request_summary->>'$.mockScenario' IN ('SUCCESS','DUPLICATE_EVENT')
           AND NOT EXISTS (SELECT 1 FROM (SELECT DISTINCT credential_id FROM device_operation
             WHERE status IN ('RUNNING','UNKNOWN')) pending WHERE pending.credential_id=c.id)
@@ -79,7 +88,7 @@ public interface CancellationMapper {
         SET op.status=IF(op.request_summary->>'$.mockScenario'='FAILURE','FAILED','UNKNOWN'),
             op.received_at=UTC_TIMESTAMP(3)
         WHERE op.order_id=#{id} AND op.action='SYNC_CREDENTIAL' AND op.status='PENDING'
-          AND op.request_summary->>'$.source'='ORDER_CANCELLATION' AND op.request_summary->>'$.provider'='MOCK'
+          AND op.request_summary->>'$.source' IN ('ORDER_CANCELLATION','VISIT_FINISH') AND op.request_summary->>'$.provider'='MOCK'
           AND op.request_summary->>'$.mockScenario' IN ('FAILURE','EXECUTED_TIMEOUT')
         """)
     int recordMockFailure(long id);

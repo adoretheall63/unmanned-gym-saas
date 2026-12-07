@@ -87,6 +87,12 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                     if (probe == null || !probe.getUserId().equals(userId)) {
                         throw new BusinessException(ErrorCode.NOT_FOUND);
                     }
+                    mapper.lockCustomer(userId);
+                    Integer capacity=mapper.lockOpenStore(probe.getStoreId());
+                    if (capacity==null || mapper.otherActiveStore(userId,probe.getStoreId())!=null ||
+                            mapper.occupancy(probe.getStoreId()).size()+mapper.pendingOpen(probe.getStoreId(),id).size()>=capacity) {
+                        throw new BusinessException(ErrorCode.STATE_CONFLICT);
+                    }
                     var order = mapper.lockOrder(id, userId);
                     if (order == null) throw new BusinessException(ErrorCode.NOT_FOUND);
                     var device = entryDevice(input.scanCode());
@@ -102,7 +108,8 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
                     LocalDateTime now = mapper.lockedNow();
                     boolean admissionAllowed = admissionAllowed(order, store, merchant);
                     if (!"RESERVED".equals(order.getStatus()) || !admissionAllowed
-                            || !DeviceRules.openWindow(now, order.getStartAt(), order.getEndAt())) {
+                            || !DeviceRules.openWindow(now, order.getStartAt(), order.getEndAt())
+                            || mapper.activeGrant(order.getStoreId(),userId,id,device.getId(),now)==null) {
                         throw new BusinessException(ErrorCode.STATE_CONFLICT);
                     }
                     // Q059：同订单已有未决/成功可消费任务，直接返回原任务
@@ -205,7 +212,8 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
 
         boolean admissionAllowed = admissionAllowed(order, store, merchant);
         boolean canRequestOpen = "RESERVED".equals(order.getStatus()) && admissionAllowed
-                && DeviceRules.openWindow(now, order.getStartAt(), order.getEndAt());
+                && DeviceRules.openWindow(now, order.getStartAt(), order.getEndAt())
+                && mapper.activeGrant(order.getStoreId(),userId,id,null,now)!=null;
         String reason = null;
         if (!"RESERVED".equals(order.getStatus())) reason = "ORDER_NOT_ACTIVE";
         else if (store == null || !"OPEN".equals(store.getStatus())) reason = "STORE_CLOSED";
@@ -241,7 +249,8 @@ public class DeviceAccessServiceImpl implements DeviceAccessService {
         if (operation == null) throw new BusinessException(ErrorCode.NOT_FOUND);
         boolean admissionAllowed = order != null && store != null
                 && admissionAllowed(order, store, mapper.merchant(order.getMerchantId()));
-        boolean canConfirm = order != null
+        boolean canConfirm = order != null && device!=null
+                && mapper.activeGrant(order.getStoreId(),order.getUserId(),order.getId(),device.getId(),now)!=null
                 && DeviceRules.canConfirmEntry(operation.getStatus(), order.getStatus(), operation.getExecutedAt(),
                         order.getStartAt(), order.getEndAt(), admissionAllowed, now);
         boolean retryAllowed = order != null

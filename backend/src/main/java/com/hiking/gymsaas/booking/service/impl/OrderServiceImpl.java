@@ -167,11 +167,13 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
-    public IdempotencyService.Outcome<OrderViews.OrderConfirmation> mockPayment(String orderId, String key) {
+    public IdempotencyService.Outcome<OrderViews.OrderConfirmation> mockPayment(String orderId, String key, String channel) {
         long id = Ids.parse(orderId);
         long userId = CurrentIdentity.customer().id();
+        if (!List.of("MOCK","WALLET").contains(channel)) throw new BusinessException(ErrorCode.VALIDATION_ERROR);
+        var requestBody = channel.equals("MOCK") ? Map.of() : Map.of("channel",channel);
         return idempotency.execute("confirmMockPayment", "POST",
-                "/api/v1/app/orders/" + id + "/mock-payment", key, Map.of(), OrderViews.OrderConfirmation.class,
+                "/api/v1/app/orders/" + id + "/mock-payment", key, requestBody, OrderViews.OrderConfirmation.class,
                 () -> {
                     var probe = orders.selectById(id);
                     if (probe == null || !probe.getUserId().equals(userId)) {
@@ -197,7 +199,7 @@ public class OrderServiceImpl implements OrderService {
                         }
                         PaymentRecord payment = zero ? null
                                 : payments.recordOrderFee(order.getMerchantId(), userId, id,
-                                        order.getBaseAmountCent());
+                                        order.getBaseAmountCent(),channel);
                         var reloaded = orders.selectById(id);
                         return new IdempotencyService.Outcome<>(200, new OrderViews.OrderConfirmation(
                                 withStoreNames(List.of(reloaded)).get(0),

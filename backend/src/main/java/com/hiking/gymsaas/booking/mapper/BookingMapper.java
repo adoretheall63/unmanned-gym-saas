@@ -100,7 +100,8 @@ public interface BookingMapper {
 
     /** 订单是否已实际使用（有在店记录），用于 6.9 禁止把已使用伪造成未使用。 */
     @Select("SELECT (SELECT COUNT(*) FROM visit_session WHERE merchant_id = #{merchantId} AND user_id = #{userId} "
-            + "AND last_order_id = #{orderId} FOR UPDATE) + (SELECT COUNT(*) FROM visit_order "
+            + "AND last_order_id = #{orderId} AND NOT EXISTS (SELECT 1 FROM visit_order used "
+            + "WHERE used.visit_id=visit_session.id FOR SHARE) FOR UPDATE) + (SELECT COUNT(*) FROM visit_order "
             + "WHERE merchant_id = #{merchantId} AND user_id = #{userId} AND order_id = #{orderId} FOR UPDATE)")
     long inStoreVisitsForOrder(@Param("orderId") long orderId, @Param("merchantId") long merchantId,
                                @Param("userId") long userId);

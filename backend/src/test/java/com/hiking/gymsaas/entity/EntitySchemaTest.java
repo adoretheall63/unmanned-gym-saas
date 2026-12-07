@@ -28,7 +28,7 @@ class EntitySchemaTest {
         register("booking", "booking_order");
         register("card", "card_product member_card card_ledger");
         register("visit", "visit_session visit_order visit_settlement settlement_revision");
-        register("payment", "payment_record");
+        register("payment", "payment_record wallet_account wallet_ledger");
         register("device", "device device_person access_credential credential_window device_operation device_event");
         register("operation", "business_event review_task");
         register("common.idempotency", "api_request");
@@ -98,8 +98,8 @@ class EntitySchemaTest {
             columnCount += count;
             tableCount++;
         }
-        assertEquals(26, tableCount);
-        assertEquals(370, columnCount);
+        assertEquals(28, tableCount);
+        assertEquals(383, columnCount);
     }
 
     @Test

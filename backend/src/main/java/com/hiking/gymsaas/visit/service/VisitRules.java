@@ -21,8 +21,8 @@ public final class VisitRules {
     /** 超时分钟：仅计算 authorizedEndAt 之后的部分，向上取整分钟。 */
     public static long overtimeMinutes(LocalDateTime authorizedEndAt, LocalDateTime exitAt) {
         if (authorizedEndAt == null || exitAt == null || !exitAt.isAfter(authorizedEndAt)) return 0;
-        long seconds = Duration.between(authorizedEndAt, exitAt).getSeconds();
-        return (seconds + 59) / 60;
+        Duration elapsed = Duration.between(authorizedEndAt, exitAt);
+        return elapsed.toMinutes() + (elapsed.toSecondsPart() != 0 || elapsed.getNano() != 0 ? 1 : 0);
     }
 
     public static Overtime overtime(long overtimeMinutes, long overtimePriceCent, long overtimeCapCent) {

@@ -46,7 +46,7 @@ public final class OrderRules {
 
     /** 订单规则快照：门店名称与计费口径在下单时固化，后续改价不影响既有订单。 */
     public static java.util.Map<String, Object> ruleSnapshot(Store store, String merchantName) {
-        return new java.util.LinkedHashMap<>(java.util.Map.of(
+        var snapshot = new java.util.LinkedHashMap<String,Object>(java.util.Map.of(
                 "version", "v1.0",
                 "slotMinutes", 60,
                 "entryGraceMinutes", 0,
@@ -57,6 +57,8 @@ public final class OrderRules {
                 "timezone", "Asia/Shanghai",
                 "merchantName", merchantName,
                 "storeName", store.getName()));
+        snapshot.put("basePricingMode","ACTUAL_MINUTE_V1");
+        return snapshot;
     }
 
     public static long baseAmount(Store store) {

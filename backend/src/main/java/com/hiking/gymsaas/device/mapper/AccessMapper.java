@@ -36,6 +36,37 @@ public interface AccessMapper {
     @ResultMap("deviceRow")
     Device device(long id);
 
+    @Select("""
+        SELECT c.id FROM access_credential c
+        JOIN device d ON d.id=c.device_id AND d.status='ACTIVE' AND d.direction='ENTRY' AND d.online_status='ONLINE'
+        JOIN credential_window w ON w.credential_id=c.id AND w.generation=c.generation
+        WHERE c.store_id=#{store} AND c.user_id=#{user} AND (#{device,jdbcType=BIGINT} IS NULL OR c.device_id=#{device,jdbcType=BIGINT})
+          AND c.observed_status='ACTIVE' AND c.observed_generation=c.generation
+          AND w.valid_from<=#{at} AND w.valid_to>#{at}
+          AND JSON_CONTAINS(w.basis_order_ids,JSON_QUOTE(CAST(#{orderId} AS CHAR)))
+        ORDER BY c.id LIMIT 1 FOR SHARE
+        """)
+    Long activeGrant(long store,long user,long orderId,Long device,java.time.LocalDateTime at);
+
+    @Select("SELECT id FROM customer_user WHERE id=#{id} FOR UPDATE")
+    Long lockCustomer(long id);
+
+    @Select("SELECT capacity FROM store WHERE id=#{store} AND status='OPEN' AND admission_paused=0 FOR UPDATE")
+    Integer lockOpenStore(long store);
+
+    @Select("SELECT id FROM visit_session WHERE store_id=#{store} AND status='IN_STORE' ORDER BY id FOR UPDATE")
+    List<Long> occupancy(long store);
+
+    @Select("SELECT id FROM visit_session WHERE user_id=#{user} AND store_id<>#{store} AND status='IN_STORE' LIMIT 1 FOR UPDATE")
+    Long otherActiveStore(long user,long store);
+
+    @Select("""
+        SELECT id FROM device_operation WHERE action='OPEN' AND store_id=#{store} AND order_id<>#{orderId}
+        AND entry_visit_guard IS NULL AND (status IN ('PENDING','RUNNING','UNKNOWN') OR
+           (status='SUCCEEDED' AND executed_at>UTC_TIMESTAMP(3)-INTERVAL 5 MINUTE)) ORDER BY id FOR UPDATE
+        """)
+    List<Long> pendingOpen(long store,long orderId);
+
     @Select("SELECT id, merchant_id, name, status, admission_paused, capacity FROM store WHERE id = #{id}")
     Store store(long id);
 
@@ -107,7 +138,8 @@ public interface AccessMapper {
     int updateMockScenario(@Param("deviceId") long deviceId, @Param("merchantId") long merchantId,
                            @Param("scenario") String scenario);
     /** 16.3 Mock 事件：在线状态只反映设备观察事实，不代表凭证已下发。 */
-    @Update("UPDATE device SET online_status = #{status}, observed_at = #{now} WHERE id = #{deviceId}")
+    @Update("UPDATE device SET online_status = #{status}, observed_at = #{now} WHERE id = #{deviceId} "
+            + "AND (observed_at IS NULL OR observed_at<=#{now})")
     int updateOnlineStatus(@Param("deviceId") long deviceId, @Param("status") String status,
                            @Param("now") java.time.LocalDateTime now);
 }

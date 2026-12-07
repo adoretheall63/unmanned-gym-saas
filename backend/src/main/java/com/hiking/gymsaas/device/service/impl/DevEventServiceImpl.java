@@ -31,23 +31,29 @@ import org.springframework.stereotype.Service;
  * ONLINE/OFFLINE 更新设备观察状态；其余事件只记录事实并标 UNMATCHED，不自动给用户记入场/离场/消费（Q058）。
  */
 @Service
-@Profile("!bootstrap")
+@Profile("(local | mock-demo) & !prod & !production & !real & !bootstrap")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix="app.security.dev",name="enabled",havingValue="true")
 public class DevEventServiceImpl implements DevEventService {
     private final AccessMapper access;
     private final DeviceEventMapper events;
     private final DeviceOperationMapper operations;
     private final VisitService visits;
     private final IdempotencyService idempotency;
+    private final com.hiking.gymsaas.booking.mapper.CancellationMapper targets;
     private final ObjectMapper json;
+    private final org.springframework.transaction.support.TransactionTemplate transactions;
 
     public DevEventServiceImpl(AccessMapper access, DeviceEventMapper events, DeviceOperationMapper operations,
-                               VisitService visits, IdempotencyService idempotency, ObjectMapper json) {
+                               VisitService visits, IdempotencyService idempotency, ObjectMapper json,
+                               org.springframework.transaction.PlatformTransactionManager manager, com.hiking.gymsaas.booking.mapper.CancellationMapper targets) {
+        this.targets=targets;
         this.access = access;
         this.events = events;
         this.operations = operations;
         this.visits = visits;
         this.idempotency = idempotency;
         this.json = json;
+        this.transactions = new org.springframework.transaction.support.TransactionTemplate(manager);
     }
 
     @Override
@@ -56,8 +62,8 @@ public class DevEventServiceImpl implements DevEventService {
             AccessRequests.DevEvent input, String key) {
         long id = Ids.parse(deviceId);
         long merchantId = CurrentIdentity.merchantId();
-        return idempotency.execute("injectMockEvent", "POST",
-                "/api/v1/dev/mock/devices/" + id + "/events", key, input,
+        String path = "/api/v1/dev/mock/devices/" + id + "/events";
+        var receipt = idempotency.execute("injectMockEvent", "POST", path, key, input,
                 AccessViews.EventResult.class, () -> {
                     var device = access.device(id);
                     if (device == null || !device.getMerchantId().equals(merchantId)
@@ -91,9 +97,62 @@ public class DevEventServiceImpl implements DevEventService {
                         if (raced == null) throw new BusinessException(ErrorCode.STATE_CONFLICT);
                         return new IdempotencyService.Outcome<>(202, result(raced, true));
                     }
-                    process(event, input, device.getStoreId(), now);
                     return new IdempotencyService.Outcome<>(202, result(event, false));
                 });
+        if (!java.util.Set.of("PENDING","PROCESSING").contains(receipt.data().processingStatus())) return receipt;
+        long eventId = Ids.parse(receipt.data().eventId());
+        consume(eventId);
+        // Keep the original HTTP response replayable even after a background retry changes the inbox status.
+        return idempotency.execute("mockEventReceipt","POST",path,key,input,AccessViews.EventResult.class,
+                () -> new IdempotencyService.Outcome<>(202,result(events.selectById(eventId),receipt.data().duplicate())));
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${device.events.retry-ms:5000}",
+            initialDelayString="${device.events.initial-delay-ms:15000}")
+    public void recoverEvents() {
+        for (long id : events.ready()) consume(id);
+        for (long id : events.readyLights()) transactions.executeWithoutResult(tx -> {
+            if (events.applyMockLight(id)==1) events.reviewLight(id);
+        });
+        for (long order : targets.pendingVisitTargets()) transactions.executeWithoutResult(tx -> {
+            targets.confirmMock(order);
+            targets.recordMockFailure(order);
+        });
+    }
+
+    private void consume(long id) {
+        Long version = transactions.execute(tx -> {
+            events.claim(id);
+            // Concurrent receipt delivery may help the current attempt. claimed() serializes its effects.
+            return events.version(id);
+        });
+        if (version == null) return;
+        try {
+            transactions.executeWithoutResult(tx -> {
+                var event = events.claimed(id,version);
+                if (event == null) return;
+                var data = event.getPayloadSummary();
+                var input = new AccessRequests.DevEvent(event.getDedupKey(), event.getEventType(),
+                        event.getOccurredAt().atOffset(ZoneOffset.UTC),data.path("userId").asText(null),
+                        data.path("orderId").asText(null),data.path("operationId").asText(null),
+                        data.path("result").asText(null),data.has("generation") ? data.get("generation").asLong() : null,
+                        data.has("batteryPercent") ? data.get("batteryPercent").asInt() : null);
+                validate(input);
+                process(event,input,event.getStoreId(),event.getReceivedAt());
+                if (events.complete(event)!=1) throw new IllegalStateException("Event lease expired");
+                if ("UNMATCHED".equals(event.getProcessingStatus())) events.review(id);
+            });
+        } catch (BusinessException ex) {
+            if (ex.code().status().is5xxServerError()) {
+                events.failed(id,version,"FAILED","业务依赖暂不可用，等待重试");
+                return;
+            }
+            transactions.executeWithoutResult(tx -> {
+                if (events.failed(id,version,"UNMATCHED","事件无法匹配当前业务状态")==1) events.review(id);
+            });
+        } catch (RuntimeException ex) {
+            events.failed(id,version,"FAILED","业务事务未提交，等待重试");
+        }
     }
 
     private void validate(AccessRequests.DevEvent input) {
@@ -103,7 +162,7 @@ public class DevEventServiceImpl implements DevEventService {
         boolean battery = input.batteryPercent() != null;
         switch (input.eventType()) {
             case "ENTRY", "EXIT" -> {
-                if (input.userId() == null || input.orderId() == null || result || generation || battery) {
+                if (input.userId() == null || input.orderId() == null || input.operationId()!=null || result || generation || battery) {
                     throw new BusinessException(ErrorCode.VALIDATION_ERROR);
                 }
                 Ids.parse(input.userId());
@@ -116,18 +175,18 @@ public class DevEventServiceImpl implements DevEventService {
                 Ids.parse(input.operationId());
             }
             case "ONLINE", "OFFLINE", "HUMAN_ALARM", "DOOR_LEFT_OPEN" -> {
-                if (identity || result || generation || battery) {
+                if (identity || input.operationId()!=null || result || generation || battery) {
                     throw new BusinessException(ErrorCode.VALIDATION_ERROR);
                 }
             }
             case "LOW_BATTERY" -> {
-                if (input.batteryPercent() == null || identity || result || generation) {
+                if (input.batteryPercent() == null || input.operationId()!=null || identity || result || generation) {
                     throw new BusinessException(ErrorCode.VALIDATION_ERROR);
                 }
             }
             case "CREDENTIAL_RESULT", "LIGHT_RESULT" -> {
                 if (input.operationId() == null || input.result() == null || input.generation() == null
-                        || identity) {
+                        || identity || battery) {
                     throw new BusinessException(ErrorCode.VALIDATION_ERROR);
                 }
                 Ids.parse(input.operationId());
@@ -137,7 +196,11 @@ public class DevEventServiceImpl implements DevEventService {
     }
 
     private void process(DeviceEvent event, AccessRequests.DevEvent input, long storeId, LocalDateTime now) {
-        try {
+        if (("ENTRY".equals(input.eventType()) || "EXIT".equals(input.eventType()))
+                && java.time.Duration.between(event.getOccurredAt(),event.getReceivedAt()).abs().compareTo(java.time.Duration.ofMinutes(2))>0) {
+            unmatched(event,"事件时间需复核");
+            return;
+        }
             switch (input.eventType()) {
                 case "OPEN_RESULT" -> {
                     var operation = access.operation(Ids.parse(input.operationId()));
@@ -146,11 +209,15 @@ public class DevEventServiceImpl implements DevEventService {
                         unmatched(event, "OPEN_RESULT 与命令不匹配");
                         return;
                     }
-                    if ("SUCCEEDED".equals(input.result())) {
-                        operations.markSucceeded(operation.getId(), now, "{\"result\":\"SUCCEEDED\"}");
-                    } else {
-                        operations.markFailed(operation.getId(), now, "MOCK_FAILURE", "Mock 设备返回失败",
-                                "{\"result\":\"FAILED\"}");
+                    if (!input.result().equals(operation.getStatus())) {
+                        int changed = "SUCCEEDED".equals(input.result())
+                                ? operations.markSucceeded(operation.getId(), now, "{\"result\":\"SUCCEEDED\"}")
+                                : operations.markFailed(operation.getId(), now, "MOCK_FAILURE", "Mock 设备返回失败",
+                                        "{\"result\":\"FAILED\"}");
+                        if (changed!=1) {
+                            unmatched(event,"已有不同命令终态，保留回执复核");
+                            return;
+                        }
                     }
                     event.setMatchedUserId(operation.getUserId());
                     event.setMatchedOrderId(operation.getOrderId());
@@ -159,49 +226,49 @@ public class DevEventServiceImpl implements DevEventService {
                 }
                 case "ENTRY" -> {
                     visits.confirmDeviceEntry(Ids.parse(input.userId()), Ids.parse(input.orderId()),
-                            event.getDeviceId(), event.getOccurredAt());
+                            event.getDeviceId(), event.getId(), event.getOccurredAt());
                     event.setMatchedUserId(Ids.parse(input.userId()));
                     event.setMatchedOrderId(Ids.parse(input.orderId()));
                     processed(event, now);
                 }
                 case "EXIT" -> {
+                    var device = access.device(event.getDeviceId());
+                    var order = access.lockOrder(Ids.parse(input.orderId()),Ids.parse(input.userId()));
                     var active = visits.findActive(Ids.parse(input.userId()), storeId);
-                    if (active == null) {
+                    if (device == null || !"ACTIVE".equals(device.getStatus()) || !"EXIT".equals(device.getDirection())
+                            || !java.util.List.of("ACCESS","LOCK").contains(device.getDeviceType())
+                            || order == null || !order.getStoreId().equals(storeId) || active == null) {
                         unmatched(event, "无可结束的在场记录");
                         return;
                     }
-                    visits.finishDeviceVisit(Ids.parse(active.id()), event.getOccurredAt());
+                    visits.finishDeviceVisit(Ids.parse(active.id()),order.getId(),event.getOccurredAt());
                     event.setMatchedUserId(Ids.parse(input.userId()));
+                    event.setMatchedOrderId(order.getId());
                     processed(event, now);
                 }
                 case "ONLINE", "OFFLINE" -> {
-                    access.updateOnlineStatus(event.getDeviceId(), input.eventType(), now);
+                    access.updateOnlineStatus(event.getDeviceId(), input.eventType(), event.getOccurredAt());
                     processed(event, now);
                 }
                 default -> unmatched(event, "Mock 事件已记录，未实现自动业务处理");
             }
-        } catch (BusinessException ex) {
-            unmatched(event, "事件无法匹配当前业务状态");
-        }
     }
 
     private void processed(DeviceEvent event, LocalDateTime now) {
         event.setProcessingStatus("PROCESSED");
         event.setProcessedAt(now);
-        events.updateById(event);
     }
 
     private void unmatched(DeviceEvent event, String reason) {
         event.setProcessingStatus("UNMATCHED");
         event.setErrorMessage(reason);
-        events.updateById(event);
     }
 
     private Map<String, Object> payload(AccessRequests.DevEvent input) {
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("eventType", input.eventType());
-        payload.put("occurredAt", input.occurredAt().withOffsetSameInstant(ZoneOffset.UTC).toString());
         payload.put("mock", true);
+        if (input.userId() != null) payload.put("userId", input.userId());
+        if (input.orderId() != null) payload.put("orderId", input.orderId());
         if (input.result() != null) payload.put("result", input.result());
         if (input.operationId() != null) payload.put("operationId", input.operationId());
         if (input.generation() != null) payload.put("generation", input.generation());

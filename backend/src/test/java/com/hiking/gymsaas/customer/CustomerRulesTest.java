@@ -49,4 +49,14 @@ class CustomerRulesTest {
         assertEquals(0, CustomerRules.outstanding(300, 0, 500));
         assertNull(CustomerRules.maskedPhone(true));
     }
+
+    @Test
+    void reversalRecomputesRestrictionByRecentNoShows() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 3, 12, 0);
+        // 不足 3 次：冲正后解除限制
+        assertNull(CustomerRules.restrictionAfterReversal(2, now, now.plusDays(7)));
+        // 仍达 3 次：按政策保留 7 天；已有更晚截止时间不提前解除
+        assertEquals(now.plusDays(7), CustomerRules.restrictionAfterReversal(3, now, null));
+        assertEquals(now.plusDays(9), CustomerRules.restrictionAfterReversal(3, now, now.plusDays(9)));
+    }
 }

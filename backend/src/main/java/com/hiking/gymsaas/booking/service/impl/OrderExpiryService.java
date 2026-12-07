@@ -26,12 +26,15 @@ public class OrderExpiryService {
 
     private final BookingMapper reader;
     private final BookingOrderMapper orders;
+    private final PaidCancellation cancellation;
+    private long cancellationCursor;
     private final TransactionTemplate transactions;
 
     public OrderExpiryService(BookingMapper reader, BookingOrderMapper orders,
-                              PlatformTransactionManager manager) {
+                              PlatformTransactionManager manager, PaidCancellation cancellation) {
         this.reader = reader;
         this.orders = orders;
+        this.cancellation = cancellation;
         this.transactions = new TransactionTemplate(manager);
     }
 
@@ -62,5 +65,25 @@ public class OrderExpiryService {
         }
         reader.releaseCapacity(order.getSlotId(), order.getMerchantId(), order.getStoreId());
         return 1;
+    }
+
+    public void resumeCancellations() {
+        var candidates = orders.pendingCancellations(cancellationCursor, BATCH_SIZE);
+        for (long id : candidates) {
+            cancellationCursor = id;
+            withPendingOrder(id, cancellation::observe);
+            withPendingOrder(id, cancellation::finish);
+        }
+        if (candidates.size() < BATCH_SIZE) cancellationCursor = 0;
+    }
+
+    private void withPendingOrder(long id, java.util.function.Consumer<com.hiking.gymsaas.booking.model.entity.BookingOrder> action) {
+        transactions.executeWithoutResult(tx -> {
+            var probe = orders.selectById(id);
+            if (probe == null) return;
+            reader.lockCustomerUser(probe.getUserId());
+            var order = orders.lockOrderById(id);
+            if (order != null && "CANCEL_PENDING".equals(order.getStatus())) action.accept(order);
+        });
     }
 }

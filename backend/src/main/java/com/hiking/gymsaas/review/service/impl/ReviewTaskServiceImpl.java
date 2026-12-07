@@ -207,6 +207,7 @@ public class ReviewTaskServiceImpl implements ReviewTaskService {
                     if (!expected.equals(task.getUpdatedAt())) {
                         throw new BusinessException(ErrorCode.STATE_CONFLICT);
                     }
+                    ensureDependencies(task);
                     LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
                     if (tasks.resolve(id, CurrentIdentity.merchantId(), expected,
                             CurrentIdentity.admin().id(), input.resolution(), now) != 1) {
@@ -217,6 +218,29 @@ public class ReviewTaskServiceImpl implements ReviewTaskService {
     }
 
     // ---------- 内部 ----------
+
+    /** 14.7：只有无资金/撤权/资料删除/在场核验副作用的待办，或专用动作已完成，才允许关闭。 */
+    private void ensureDependencies(ReviewTaskEntity task) {
+        long merchantId = CurrentIdentity.merchantId();
+        if (task.getOrderId() != null || task.getVisitId() != null || task.getUserId() != null) {
+            if (tasks.pendingDependencies(merchantId, task.getOrderId(), task.getVisitId(),
+                    task.getUserId()) > 0) {
+                throw new BusinessException(ErrorCode.REVIEW_DEPENDENCY);
+            }
+        }
+        if (task.getMemberCardId() != null
+                && tasks.cardRefundPending(merchantId, task.getMemberCardId()) > 0) {
+            throw new BusinessException(ErrorCode.REVIEW_DEPENDENCY);
+        }
+        if ("FACE_DELETE".equals(task.getCategory()) && task.getUserId() != null
+                && tasks.faceDeletePending(merchantId, task.getUserId()) > 0) {
+            throw new BusinessException(ErrorCode.REVIEW_DEPENDENCY);
+        }
+        if (task.getVisitId() != null && ReviewRules.presenceCategory(task.getCategory())
+                && tasks.visitInStore(merchantId, task.getVisitId()) > 0) {
+            throw new BusinessException(ErrorCode.REVIEW_DEPENDENCY);
+        }
+    }
 
     private ReviewTaskEntity load(String taskId) {
         long merchantId = CurrentIdentity.merchantId();

@@ -65,7 +65,12 @@ public class FacilityServiceImpl implements FacilityService {
             FacilityRequests.ModeSwitch input, String ifMatch, String key) {
         long id = Ids.parse(storeId);
         String path = "/api/v1/admin/stores/" + id + "/lighting/mode";
-        return idempotency.execute("switchLightingMode", "PUT", path, key, input,
+        // 幂等指纹包含 If-Match：同键但版本不同属于不同请求，必须冲突而非回放旧结果
+        Map<String, Object> fingerprint = new java.util.LinkedHashMap<>();
+        fingerprint.put("mode", input.mode());
+        fingerprint.put("reason", input.reason());
+        fingerprint.put("ifMatch", ifMatch == null ? "" : ifMatch);
+        return idempotency.execute("switchLightingMode", "PUT", path, key, fingerprint,
                 FacilityViews.Lighting.class, () -> {
                     if (ifMatch == null || ifMatch.isBlank()) {
                         throw new BusinessException(ErrorCode.PRECONDITION_REQUIRED);
@@ -103,6 +108,15 @@ public class FacilityServiceImpl implements FacilityService {
             if (!"ACTIVE".equals(device.getStatus())) {
                 throw new BusinessException(ErrorCode.STATE_CONFLICT);
             }
+            if ("LIGHT_OFF".equals(input.action()) && (!"HEALTHY".equals(store.getMessageHealth())
+                    || facilities.lockInStoreCount(id) > 0 || facilities.lockOpenReviewCount(id) > 0)) {
+                throw new BusinessException(ErrorCode.LIGHT_OFF_UNSAFE);
+            }
+            int generation = FacilityRules.nextGeneration(store.getLightGeneration() == null
+                    ? 0 : store.getLightGeneration().intValue());
+            if (facilities.updateLightMode(id, merchantId, "MANUAL", generation) != 1) {
+                throw new BusinessException(ErrorCode.STATE_CONFLICT);
+            }
             LocalDateTime now = facilities.lockedNow();
             var operation = new DeviceOperation();
             operation.setMerchantId(merchantId);
@@ -110,7 +124,7 @@ public class FacilityServiceImpl implements FacilityService {
             operation.setDeviceId(deviceId);
             operation.setOperationNo(DeviceRules.operationNo(now));
             operation.setAction(input.action());
-            operation.setGeneration(store.getLightGeneration() == null ? 0L : store.getLightGeneration());
+            operation.setGeneration((long) generation);
             operation.setBusinessKey("LIGHT:" + id + ":" + deviceId + ":" + operation.getGeneration() + ":"
                     + operation.getOperationNo());
             operation.setStatus("PENDING");
@@ -142,7 +156,7 @@ public class FacilityServiceImpl implements FacilityService {
         if (!"MOCK".equals(device.getProvider())) return;
         String status = FacilityRules.mockStatus(device.getMockScenario());
         if ("SUCCEEDED".equals(status)) {
-            operations.markSucceeded(operation.getId(), now, "{\"mock\":\"SUCCESS\"}");
+            operations.markSucceeded(operation.getId(), now, now, "{\"mock\":\"SUCCESS\"}");
         } else if ("FAILED".equals(status)) {
             operations.markFailed(operation.getId(), now, "MOCK_FAILURE", "模拟设备执行失败",
                     "{\"mock\":\"FAILURE\"}");

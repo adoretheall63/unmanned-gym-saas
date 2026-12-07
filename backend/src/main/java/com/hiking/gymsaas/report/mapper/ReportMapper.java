@@ -19,15 +19,18 @@ public interface ReportMapper {
     @Select("SELECT COUNT(*) FROM store WHERE id = #{storeId} AND merchant_id = #{merchantId}")
     long storeExists(@Param("merchantId") long merchantId, @Param("storeId") long storeId);
 
-    /** 去重付款业务单：预约单（含超时款归到末段预约单）∪ 购卡单。 */
+    /** 去重付款业务单：预约单（含超时款归到末段预约单）∪ 购卡单；门店范围与其他指标一致。 */
     @Select("SELECT COUNT(*) FROM (SELECT p.order_id AS ref_id FROM payment_record p "
             + "WHERE p.merchant_id = #{merchantId} AND p.status = 'SUCCEEDED' AND p.kind = 'RECEIPT' "
             + "AND p.order_id IS NOT NULL AND p.completed_at >= #{from} AND p.completed_at < #{to} "
+            + "AND p.order_id IN (SELECT o.id FROM booking_order o WHERE o.merchant_id = #{merchantId} "
+            + "AND (#{storeId} IS NULL OR o.store_id = #{storeId})) "
             + "UNION SELECT v.last_order_id FROM payment_record p JOIN visit_session v ON v.id = p.visit_id "
             + "WHERE p.merchant_id = #{merchantId} AND p.status = 'SUCCEEDED' AND p.kind = 'RECEIPT' "
-            + "AND p.completed_at >= #{from} AND p.completed_at < #{to} AND v.last_order_id IS NOT NULL) t")
-    long payingOrderUnion(@Param("merchantId") long merchantId, @Param("from") LocalDateTime from,
-                          @Param("to") LocalDateTime to);
+            + "AND p.completed_at >= #{from} AND p.completed_at < #{to} AND v.last_order_id IS NOT NULL "
+            + "AND (#{storeId} IS NULL OR v.store_id = #{storeId})) t")
+    long payingOrderUnion(@Param("merchantId") long merchantId, @Param("storeId") Long storeId,
+                          @Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
 
     @Select("SELECT COUNT(*) FROM store WHERE merchant_id = #{merchantId} AND status <> 'DISABLED' "
             + "AND (#{storeId} IS NULL OR id = #{storeId})")

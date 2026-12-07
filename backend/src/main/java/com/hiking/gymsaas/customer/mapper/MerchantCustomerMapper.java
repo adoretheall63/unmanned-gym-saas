@@ -53,6 +53,19 @@ public interface MerchantCustomerMapper extends BaseMapper<MerchantCustomer> {
             + "WHERE merchant_id = #{merchantId} AND user_id = #{userId}")
     int releaseRestriction(@Param("merchantId") long merchantId, @Param("userId") long userId);
 
+    @Update("UPDATE merchant_customer SET booking_restricted_until = #{until} "
+            + "WHERE merchant_id = #{merchantId} AND user_id = #{userId}")
+    int applyRestriction(@Param("merchantId") long merchantId, @Param("userId") long userId,
+                         @Param("until") LocalDateTime until);
+
+    /** 最近 30 天仍然有效的爽约扣分事件（排除已被冲正的原事件）。 */
+    @Select("SELECT COUNT(*) FROM credit_event e WHERE e.merchant_id = #{merchantId} "
+            + "AND e.user_id = #{userId} AND e.occurred_at >= #{since} AND e.score_delta < 0 "
+            + "AND e.reversal_of_id IS NULL "
+            + "AND NOT EXISTS (SELECT 1 FROM credit_event r WHERE r.reversal_of_id = e.id)")
+    long effectiveNoShowPenalties(@Param("merchantId") long merchantId, @Param("userId") long userId,
+                                  @Param("since") LocalDateTime since);
+
     @Update("UPDATE merchant_customer SET credit_score = credit_score + #{delta} "
             + "WHERE merchant_id = #{merchantId} AND user_id = #{userId}")
     int addCredit(@Param("merchantId") long merchantId, @Param("userId") long userId, @Param("delta") int delta);

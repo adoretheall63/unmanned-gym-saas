@@ -1,6 +1,7 @@
 package com.hiking.gymsaas.booking.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.hiking.gymsaas.booking.model.dto.CancelRequests;
 import com.hiking.gymsaas.booking.model.dto.OrderRequests;
 import com.hiking.gymsaas.booking.model.vo.OrderViews;
 import com.hiking.gymsaas.booking.service.OrderService;
@@ -12,7 +13,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-/** 顾客订单（§6.1–§6.4）：身份来自 JWT，金额/时间/状态全由服务端推导。 */
+/** 顾客订单（§6.1–§6.5）：身份来自 JWT，金额/时间/状态全由服务端推导。 */
 @RestController
 @Profile("!bootstrap")
 @RequestMapping("/app/orders")
@@ -48,7 +49,18 @@ public class OrderController {
     public ApiResponse<OrderViews.OrderConfirmation> mockPayment(@PathVariable String orderId,
             @RequestHeader(value = "Idempotency-Key", required = false) String key,
             @RequestBody(required = false) JsonNode body) {
-        String channel = body != null && body.hasNonNull("channel") ? body.get("channel").asText() : "MOCK";
-        return ApiResponse.ok(orders.mockPayment(orderId, channel, key).data());
+        if (body != null && (!body.isObject() || body.size() > (body.has("channel") ? 1 : 0))) {
+            throw new com.hiking.gymsaas.common.exception.BusinessException(com.hiking.gymsaas.common.exception.ErrorCode.VALIDATION_ERROR);
+        }
+        String channel = body == null || !body.has("channel") ? "MOCK" : body.get("channel").asText();
+        return ApiResponse.ok(orders.mockPayment(orderId, key, channel).data());
+    }
+    /** 6.5 申请取消：未支付立即取消；已支付未开始全额退款取消；已完成取消仍 202 返回当前订单。 */
+    @PostMapping("/{orderId}/cancellation")
+    public ResponseEntity<ApiResponse<OrderViews.Order>> cancel(@PathVariable String orderId,
+            @Valid @RequestBody CancelRequests.CustomerCancel input,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key) {
+        var result = orders.cancelMine(orderId, input, key);
+        return ResponseEntity.status(result.status()).body(ApiResponse.ok(result.data()));
     }
 }

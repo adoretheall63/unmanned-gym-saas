@@ -18,11 +18,28 @@ public final class VisitRules {
 
     public record Overtime(long minutes, long amountCent) { }
 
+    public static com.hiking.gymsaas.visit.model.vo.VisitViews.BaseCharge baseCharge(
+            com.hiking.gymsaas.booking.model.entity.BookingOrder order, LocalDateTime entry, LocalDateTime end, String mode) {
+        var from = entry.isAfter(order.getStartAt()) ? entry : order.getStartAt();
+        var to = end.isBefore(order.getEndAt()) ? end : order.getEndAt();
+        long elapsed = Math.max(0,Duration.between(from,to).toMillis());
+        long slot = Duration.between(order.getStartAt(),order.getEndAt()).toMinutes();
+        long prepaid = order.getBaseAmountCent();
+        long minutes = 0;
+        long usage = prepaid;
+        if ("ACTUAL_MINUTE_V1".equals(mode)) {
+            minutes = Math.min(slot,(elapsed+59999)/60000);
+            usage = java.math.BigInteger.valueOf(prepaid).multiply(java.math.BigInteger.valueOf(minutes))
+                    .add(java.math.BigInteger.valueOf(slot/2)).divide(java.math.BigInteger.valueOf(slot)).longValueExact();
+        }
+        return new com.hiking.gymsaas.visit.model.vo.VisitViews.BaseCharge(order.getId(),elapsed,minutes,prepaid,usage,prepaid-usage);
+    }
+
     /** 超时分钟：仅计算 authorizedEndAt 之后的部分，向上取整分钟。 */
     public static long overtimeMinutes(LocalDateTime authorizedEndAt, LocalDateTime exitAt) {
         if (authorizedEndAt == null || exitAt == null || !exitAt.isAfter(authorizedEndAt)) return 0;
-        long seconds = Duration.between(authorizedEndAt, exitAt).getSeconds();
-        return (seconds + 59) / 60;
+        Duration elapsed = Duration.between(authorizedEndAt, exitAt);
+        return elapsed.toMinutes() + (elapsed.toSecondsPart() != 0 || elapsed.getNano() != 0 ? 1 : 0);
     }
 
     public static Overtime overtime(long overtimeMinutes, long overtimePriceCent, long overtimeCapCent) {

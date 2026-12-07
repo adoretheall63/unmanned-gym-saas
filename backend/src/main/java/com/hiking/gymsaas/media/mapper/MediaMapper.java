@@ -15,7 +15,9 @@ import org.apache.ibatis.annotations.Select;
 @InterceptorIgnore(tenantLine = "true")
 public interface MediaMapper {
 
-    @Select("SELECT id, merchant_id, store_id, name, device_type, provider, status, channel_no "
+    @org.apache.ibatis.annotations.Results(@org.apache.ibatis.annotations.Result(column = "capabilities",
+            property = "capabilities", typeHandler = com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler.class))
+    @Select("SELECT id, merchant_id, store_id, name, device_type, provider, status, channel_no, capabilities "
             + "FROM device WHERE id = #{deviceId} AND merchant_id = #{merchantId}")
     Device deviceForMerchant(@Param("deviceId") long deviceId, @Param("merchantId") long merchantId);
 

@@ -69,6 +69,11 @@ public final class CardRules {
         return "C" + nowUtc.format(PURCHASE_STAMP) + suffix;
     }
 
+    /** 退卡复核业务键按轮次区分：被拒绝后的新申请不能与历史待办冲突。 */
+    public static String refundReviewKey(long cardId, long round) {
+        return "CARD_REFUND_REVIEW:" + cardId + ":" + round;
+    }
+
     /** 7.8 阻挡原因：未过期、未冻结、未使用且无未解除预约依赖才可自助退。 */
     public static String refundReasonCode(MemberCard card, boolean expired, boolean hasPendingOrders) {
         if (!"ACTIVE".equals(card.getStatus()) && !"FROZEN".equals(card.getStatus())) return "CARD_NOT_REFUNDABLE";

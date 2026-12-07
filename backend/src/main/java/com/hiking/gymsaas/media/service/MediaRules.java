@@ -8,6 +8,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import com.hiking.gymsaas.media.model.vo.MediaViews;
+import com.hiking.gymsaas.common.exception.BusinessException;
+import com.hiking.gymsaas.common.exception.ErrorCode;
+import com.hiking.gymsaas.device.model.entity.Device;
 
 /**
  * 媒体/人脸规则（Q085–Q089 Q104）：
@@ -24,6 +27,19 @@ public final class MediaRules {
     public static final String ALTERNATIVE = "可使用扫码/临时密码通行；人脸不是唯一通行方式";
 
     private MediaRules() { }
+
+    public static String authorizationUrl(Device device, String mode) {
+        if (!"MOCK".equals(device.getProvider())) {
+            throw new BusinessException(ErrorCode.VIDEO_AUTHORIZATION_UNAVAILABLE);
+        }
+        var capabilities = device.getCapabilities();
+        String feature = "LIVE".equals(mode) ? "liveVideo" : "playback";
+        if (!"ACTIVE".equals(device.getStatus()) || capabilities == null
+                || !capabilities.path(feature).booleanValue()) {
+            throw new BusinessException(ErrorCode.CAPABILITY_UNSUPPORTED);
+        }
+        return "mock://" + mode.toLowerCase(java.util.Locale.ROOT) + "/" + device.getId();
+    }
 
     public static boolean validRange(LocalDateTime start, LocalDateTime end) {
         return start != null && end != null && end.isAfter(start)

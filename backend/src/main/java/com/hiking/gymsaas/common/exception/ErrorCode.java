@@ -38,6 +38,7 @@ public enum ErrorCode {
     WALLET_INSUFFICIENT_BALANCE(HttpStatus.CONFLICT, "钱包余额不足"),
     REFUND_EXCEEDS_PAID(HttpStatus.CONFLICT, "退款金额超过剩余可退"),
     DEPENDENCY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "依赖服务暂不可用"),
+    VIDEO_AUTHORIZATION_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "录像授权服务不可用"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "服务暂不可用");
 
     private final HttpStatus status;

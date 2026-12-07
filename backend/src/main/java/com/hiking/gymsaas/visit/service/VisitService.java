@@ -29,6 +29,12 @@ public interface VisitService {
     /** 查询某用户在某店的当前到店（16.3 EXIT 事件匹配用，不校验调用者身份）。 */
     VisitViews.Visit findActive(long userId, long storeId);
 
+    /** 14.5 人工补记历史入场（MERCHANT_REVIEW）；exitAt 非空时同时确认离场，返回到店 ID。 */
+    long manualEntry(long userId, long orderId, LocalDateTime entryAt, LocalDateTime exitAtOrNull);
+
+    /** 14.4 人工确认/修正离场时间（MERCHANT_REVIEW），返回受影响结算版本。 */
+    long confirmDeparture(long visitId, long merchantId, LocalDateTime exitAt);
+
     boolean consumeOpenReceipt(long operationId, Long eventId);
 
     /** 16.3 EXIT 事件自动离场（Q052）：与结束按钮并发只结束一次。 */

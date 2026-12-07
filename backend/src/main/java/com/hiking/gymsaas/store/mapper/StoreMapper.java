@@ -21,8 +21,10 @@ public interface StoreMapper extends BaseMapper<Store> {
 
     // 自定义查询不套用实体 autoResultMap，JSON 列必须显式声明 TypeHandler。
     @Select("SELECT * FROM store WHERE id = #{id} FOR UPDATE")
-    @Results(id = "storeRow", value = @Result(column = "images", property = "images",
-            typeHandler = JacksonTypeHandler.class))
+    @Results(id = "storeRow", value = {
+            @Result(column = "images", property = "images", typeHandler = JacksonTypeHandler.class),
+            @Result(column = "capacity_schedule", property = "capacitySchedule",
+                    typeHandler = JacksonTypeHandler.class)})
     Store lock(long id);
 
     @Select("SELECT * FROM store_slot WHERE store_id = #{storeId} AND start_at >= #{from} AND start_at < #{to} "

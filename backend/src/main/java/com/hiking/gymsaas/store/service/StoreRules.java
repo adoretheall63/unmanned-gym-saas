@@ -74,6 +74,7 @@ public final class StoreRules {
                 String.valueOf(store.getIs24h()), String.valueOf(store.getEndsNextDay()),
                 String.valueOf(store.getCapacity()), String.valueOf(store.getSlotPriceCent()),
                 String.valueOf(store.getOvertimePriceCent()), String.valueOf(store.getOvertimeCapCent()),
+                nullSafe(store.getCapacitySchedule() == null ? "[]" : store.getCapacitySchedule().toString()),
                 nullSafe(store.getStatus()), String.valueOf(store.getAdmissionPaused())));
     }
 

@@ -71,6 +71,10 @@ public class Store {
     @TableField(value = "overtime_cap_cent")
     private Long overtimeCapCent;
 
+    /** §20.9 北京时间逐小时容量模板；空数组表示使用门店默认容量。 */
+    @TableField(value = "capacity_schedule", typeHandler = JacksonTypeHandler.class)
+    private com.fasterxml.jackson.databind.JsonNode capacitySchedule;
+
     @TableField(value = "status")
     private String status;
 

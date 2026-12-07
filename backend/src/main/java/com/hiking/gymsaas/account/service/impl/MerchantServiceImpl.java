@@ -43,7 +43,7 @@ public class MerchantServiceImpl implements MerchantService {
         return idempotency.execute("renameMerchant", "PATCH", "/api/v1/admin/merchant", key, input, AuthViews.Merchant.class, () -> {
             var merchant = mapper.lock(CurrentIdentity.merchantId());
             if (merchant == null) throw new BusinessException(ErrorCode.NOT_FOUND);
-            ConfigurationEtags.requireMatch(ifMatch, ConfigurationEtags.of(merchant.getName()));
+            ConfigurationEtags.requireMatch(ifMatch, com.hiking.gymsaas.account.service.MerchantRules.etag(merchant));
             String previous = merchant.getName();
             if (mapper.rename(merchant.getId(), input.name()) != 1) throw new BusinessException(ErrorCode.STATE_CONFLICT);
             merchant.setName(input.name());
